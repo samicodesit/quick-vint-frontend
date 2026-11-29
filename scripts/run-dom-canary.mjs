@@ -211,7 +211,10 @@ export async function runDomCanary(config = getConfig()) {
   let payload;
 
   try {
-    if (config.storeChromeVersion) {
+    if (
+      config.storeChromeVersion ||
+      path.basename(path.resolve(config.extensionPath)) === "StoreExtension"
+    ) {
       phase = "package_refresh";
       const verified = await refreshStoreExtension(config.storeChromeVersion, config.extensionPath);
       extensionVersion = verified.version;

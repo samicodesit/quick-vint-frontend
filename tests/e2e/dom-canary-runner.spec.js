@@ -6,9 +6,9 @@ const path = require("node:path");
 
 // Real Chromium and loopback HTTP test the runner/report boundary. The fixture
 // supplies controls; this does not certify Vinted or product injection.
-async function fixture(missingLanguages = false) {
+async function fixture(missingLanguages = false, extensionDirectory = "extension") {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "autolister-canary-test-"));
-  const extensionPath = path.join(root, "extension");
+  const extensionPath = path.join(root, extensionDirectory);
   await fs.mkdir(extensionPath);
   await fs.writeFile(path.join(extensionPath, "manifest.json"), JSON.stringify({
     manifest_version: 3, name: "Canary runner fixture", version: "9.8.7",
@@ -66,6 +66,19 @@ test("a real browser-launch failure still produces a retained failure report", a
     expect(result.result.reason).toBe("browser_launch_failed");
     expect(f.reports).toEqual([result]);
     expect(JSON.parse(await fs.readFile(f.config.resultPath, "utf8"))).toEqual(result);
+  } finally { await f.close(); }
+});
+
+test("the scheduled canary refuses cached store bytes without a browser version", async () => {
+  const f = await fixture(false, "StoreExtension");
+  try {
+    const { runDomCanary } = await import("../../scripts/run-dom-canary.mjs");
+    const result = await runDomCanary({ ...f.config, storeChromeVersion: "" });
+    expect(result).toMatchObject({ status: "failed", extensionVersion: "",
+      result: { phase: "package_refresh", reason: "package_refresh_failed" } });
+    expect(f.reports).toEqual([result]);
+    expect(JSON.parse(await fs.readFile(f.config.resultPath, "utf8"))).toEqual(result);
+    await expect(fs.stat(f.config.profileDir)).rejects.toMatchObject({ code: "ENOENT" });
   } finally { await f.close(); }
 });
 
