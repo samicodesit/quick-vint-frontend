@@ -174,7 +174,9 @@ async function openBatchJourney(options = {}) {
         const box = document.createElement('div'); box.className = 'photo-box';
         const image = document.createElement('img'); image.className = 'web_ui__Image__content';
         image.alt = 'Uploaded photo ' + (index + 1);
-        image.src = URL.createObjectURL(file); box.append(image);
+        image.src = URL.createObjectURL(file);
+        if (${Number(options.hostImageElementDelay || 0)}) setTimeout(() => box.append(image), ${Number(options.hostImageElementDelay || 0)});
+        else box.append(image);
         document.querySelector('[data-testid="media-upload-grid"]').append(box);
         const photoKey = Number(file.name.split('-').pop().split('.')[0]);
         setTimeout(() => { image.src = 'https://images1.vinted.net/t/qa-' + photoKey + '.png'; }, ${Number(options.hostPhotoDelay || 0)});

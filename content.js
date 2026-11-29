@@ -19647,6 +19647,8 @@
 
       showBatchTabStatus(`${listingPrefix}: writing title and description...`);
       observePhase("generation");
+      const modelPhotoUpload = getActiveCapturedPromptUpload();
+      const modelPhotoFiles = modelPhotoUpload?.files.map(file => file.objectUrl);
       const generatedListing = await generateCurrentListing({
         descriptionApplyChoice: "replace",
         manageButtonState: false,
@@ -19661,6 +19663,15 @@
       observePhase("host_photo_confirmation");
       await waitForHostUploadedPhotos(initialPhotoCount + filesToInject.length, undefined, task.controller.signal);
       checkActive();
+      // Bind model results only after native previews have stable identities.
+      // Keep the generated job fenced to the exact original upload and account.
+      const currentPhotoUpload = getActiveCapturedPromptUpload();
+      if (generatedListing?.modelPhotos && modelPhotoUpload && currentPhotoUpload === modelPhotoUpload &&
+          currentPhotoUpload?.currentSetTrusted !== false &&
+          JSON.stringify(currentPhotoUpload?.files.map(file => file.objectUrl)) === JSON.stringify(modelPhotoFiles)) {
+        const controller = getListingPhotoController();
+        void controller?.start(generatedListing.modelPhotos, task.ownerId, controller.sourceKey());
+      }
       showBatchTabStatus(`${listingPrefix}: checking listing details...`);
       observePhase("field_confirmation");
       await waitForGeneratedListingFields(
@@ -20442,7 +20453,7 @@
         } else {
           if (titleInput) setListingFieldValue(titleInput, title);
           if (descInput) applyGeneratedDescription(descInput, description);
-          if (generationResponseData.modelPhotos && !/\/items\/\d+\/edit/.test(location.pathname)) {
+          if (generationResponseData.modelPhotos && requestGenerationMode !== "batch" && !/\/items\/\d+\/edit/.test(location.pathname)) {
             void getListingPhotoController()?.start(generationResponseData.modelPhotos, generationOwnerId, modelPhotoSourceKey);
           }
 
@@ -20480,7 +20491,8 @@
       }
 
       authAction?.finish("succeeded", { generationAttemptId: authRequestGenerationAttemptId, statusCode: response.status });
-      return { ok: true, title, description, measurementAdvice, offers, generationAttemptId, beginEditTracking };
+      return { ok: true, title, description, measurementAdvice, offers, generationAttemptId, beginEditTracking,
+        modelPhotos: generationResponseData.modelPhotos };
     } catch (err) {
       authAction?.finish(authBlockReason ? "blocked" : batchSignal?.aborted ? "cancelled" : "failed", {
         generationAttemptId: authRequestGenerationAttemptId,
