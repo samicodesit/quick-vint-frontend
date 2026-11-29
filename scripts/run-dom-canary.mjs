@@ -2,6 +2,7 @@ import { readFileSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
+import { refreshStoreExtension } from "./refresh-dom-canary-package.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const extensionPath = path.resolve(path.dirname(scriptPath), "..");
@@ -42,6 +43,7 @@ export function getConfig(env = process.env) {
     executablePath: env.DOM_CANARY_BROWSER_EXECUTABLE || "",
     profileDirectory: env.DOM_CANARY_PROFILE_DIRECTORY || "",
     extensionPath: env.DOM_CANARY_EXTENSION_PATH || extensionPath,
+    storeChromeVersion: env.DOM_CANARY_STORE_CHROME_VERSION || "",
     resultPath: env.DOM_CANARY_RESULT_PATH || "",
   };
 }
@@ -193,6 +195,7 @@ export async function runDomCanary(config = getConfig()) {
   let context;
   let page;
   let phase = "extension_load";
+  let packageProof;
   const launchOptions = {
     channel: config.executablePath ? undefined : config.channel,
     executablePath: config.executablePath || undefined,
@@ -208,7 +211,14 @@ export async function runDomCanary(config = getConfig()) {
   let payload;
 
   try {
-    extensionVersion = getExtensionVersion(config.extensionPath);
+    if (config.storeChromeVersion) {
+      phase = "package_refresh";
+      const verified = await refreshStoreExtension(config.storeChromeVersion, config.extensionPath);
+      extensionVersion = verified.version;
+      packageProof = { packageSource: "chrome_web_store", packageSha256: verified.sha256 };
+    } else {
+      extensionVersion = getExtensionVersion(config.extensionPath);
+    }
     mkdirSync(config.profileDir, { recursive: true });
     phase = "browser_launch";
     context = await chromium.launchPersistentContext(config.profileDir, launchOptions);
@@ -247,12 +257,13 @@ export async function runDomCanary(config = getConfig()) {
     );
     await handle.dispose();
     const currentUrl = page.url();
+    if (pathnameFromUrl(currentUrl) !== "/items/new") throw new Error("Expected the Vinted create page");
     payload = buildCanaryPayload({
       status: "passed",
       url: currentUrl,
       path: pathnameFromUrl(currentUrl),
       extensionVersion,
-      result: { injected: true, dom: await collectDomState(page) },
+      result: { ...packageProof, injected: true, dom: await collectDomState(page) },
       selectors,
     });
   } catch (error) {
@@ -263,6 +274,7 @@ export async function runDomCanary(config = getConfig()) {
       path: pathnameFromUrl(currentUrl),
       extensionVersion,
       result: {
+        ...packageProof,
         ...(page ? classifyCanaryFailure(currentUrl) : { reason: `${phase}_failed` }),
         phase,
         error: String(error?.message || error).slice(0, 1000),

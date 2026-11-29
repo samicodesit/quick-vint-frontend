@@ -36,7 +36,7 @@ schedule; reinstalling preserves the existing trigger. Its launcher:
 
 1. uses Chrome for Testing;
 2. preserves its dedicated, manually authenticated canary profile;
-3. loads an installed, verified release ZIP rather than copying a development checkout;
+3. downloads the public Chrome Web Store package for the installed Chrome for Testing version, verifies its release signature and extension ID, and loads the signed runtime files;
 4. opens the real Vinted `/items/new` page headed;
 5. runs `scripts/run-dom-canary.mjs` to verify title, description, photo input, AutoLister tools,
    Generate, Sign In, Phone, and both language controls;
@@ -54,13 +54,14 @@ to `/terms_and_conditions` reports `terms_required`; login redirects report
 `auth_required`. These are account gates, not selector-drift verdicts. Do not
 accept a legal agreement without the user's specific review/authorization.
 
-To update the installed checker, use `scripts/install-dom-canary-task.ps1` with
-`-ExtensionZip` pointing to the verified published package and the existing
-canary root. It installs only that package and the canonical runner. Do not
-point the task at a dirty development checkout or create a second task/profile.
-The installer preserves the scheduled time and keeps one task with overlapping
-runs ignored. Existing Chrome for Testing must be available. Windows script
-signing/execution controls still apply; do not change system policy.
+To install or update the checker, run `scripts/install-dom-canary-task.ps1`
+against the dedicated canary root. On an existing task this updates its launcher
+and scripts while preserving its schedule, task settings and profile. Every run
+verifies the public release before Chrome starts. A download or signature
+failure reports `package_refresh_failed` with no tested extension version.
+Successful Store runs report `result.packageSource` and `result.packageSha256`
+alongside the tested manifest version. Existing Chrome for Testing must be
+available. Windows script signing and execution controls still apply.
 
 The task is the sole exception to the normal-profile rule. Agents must not trigger,
 reinstall, reschedule, open, or close it unless the user explicitly asks. Never
