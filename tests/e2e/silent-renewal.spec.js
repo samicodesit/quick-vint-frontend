@@ -109,9 +109,12 @@ test("expired access silently renews and continues the original click after a re
 });
 
 test("HTTP 401 renews and retries only the identical generation request", async ({}, testInfo) => {
-  const flow = await journey({ connected: true });
+  // Keep proactive renewal pending until Generate sends the older access token.
+  const flow = await journey({ connected: true, hold: true });
   try {
     await flow.controller.locator("#quickvint-gen-btn").dblclick();
+    await expect.poll(() => flow.requests.length).toBeGreaterThan(0);
+    flow.connect();
     const data = await checkSuccess(flow, testInfo, "401-exact-replay");
     expect(flow.requests).toHaveLength(2);
     expect(flow.requests[1].id).toBe(flow.requests[0].id);
@@ -145,7 +148,7 @@ test("a real worker termination during credential renewal resumes the original c
 });
 
 test("a lost reply after renewal replays one generation identity without another modeled charge", async ({}, testInfo) => {
-  const flow = await journey({ connected: true, generate: ({ route, request, commits, oldToken, accepted }) => {
+  const flow = await journey({ connected: true, hold: true, generate: ({ route, request, commits, oldToken, accepted }) => {
     if (oldToken) return route.fulfill({ status: 401, json: { error: "Expired access" } });
     accepted.push(request.id);
     if (accepted.length === 1) return route.abort("connectionreset");
@@ -153,6 +156,8 @@ test("a lost reply after renewal replays one generation identity without another
   } });
   try {
     await flow.controller.locator("#quickvint-gen-btn").click();
+    await expect.poll(() => flow.requests.length).toBeGreaterThan(0);
+    flow.connect();
     await checkSuccess(flow, testInfo, "renewal-lost-reply");
     expect(flow.requests).toHaveLength(3);
     expect(new Set(flow.requests.map(r => r.id)).size).toBe(1);
