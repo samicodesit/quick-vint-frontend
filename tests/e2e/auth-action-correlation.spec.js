@@ -200,8 +200,8 @@ test("recovery retains first-failure facts when the separate failure receipt rem
     // Finish the restarted worker's offline attempt before testing recovery.
     // Otherwise the next call can join that still-failing attempt.
     await flow.worker.evaluate(() => refreshTokenWithRetry(1, { entryPoint: "startup_restore" }));
-    await expect.poll(() => flow.worker.evaluate(() => tokenRefreshPromise === null)).toBe(true);
     flow.reconnect();
+    await expect.poll(() => flow.worker.evaluate(() => tokenRefreshPromise === null)).toBe(true);
     const renewed = await flow.worker.evaluate(() => refreshTokenWithRetry(1, { entryPoint: "startup_restore" }));
     expect(renewed?.user?.id).toBe(user.id);
     expect(renewed.access_token).not.toBe(flow.session.access_token);
@@ -261,10 +261,10 @@ test("first auth failure is delivered after offline duplicate pressure and a rea
     expect(pressure.bytes).toBeLessThanOrEqual(524288);
     await flow.restartWorker();
     await flow.worker.evaluate(() => refreshTokenWithRetry(1, { entryPoint: "startup_restore" }));
-    // A joined caller can return before the original caller finishes cleanup.
-    // Keep this offline phase complete before asserting a fresh online renewal.
-    await expect.poll(() => flow.worker.evaluate(() => tokenRefreshPromise === null)).toBe(true);
     options.withholdRefreshFailures = false; flow.reconnect();
+    // A joined caller can return before the original caller finishes cleanup.
+    // Reconnect first, then drain it so no new offline attempt races this gate.
+    await expect.poll(() => flow.worker.evaluate(() => tokenRefreshPromise === null)).toBe(true);
     const renewed = await flow.worker.evaluate(() => refreshTokenWithRetry(1, { entryPoint: "startup_restore" }));
     expect(renewed?.user?.id).toBe(user.id);
     await expect.poll(async () => {
@@ -294,8 +294,8 @@ for (const laterEpisode of [false, true]) test(`a later ${laterEpisode ? "failur
     await flow.worker.evaluate(() => AutoListerTelemetry.flush());
     const original = await flow.worker.evaluate(async () => (await chrome.storage.local.get("autolisterAuthSessionObservation")).autolisterAuthSessionObservation.original);
     expect(original?.id).toBeTruthy();
-    await expect.poll(() => flow.worker.evaluate(() => tokenRefreshPromise === null)).toBe(true);
     flow.reconnect();
+    await expect.poll(() => flow.worker.evaluate(() => tokenRefreshPromise === null)).toBe(true);
     await flow.worker.evaluate(() => refreshTokenWithRetry(1, { entryPoint: "startup_restore" }));
     await flow.worker.evaluate(() => authSessionObserver.drain());
     await expect.poll(() => unique(flow.events).filter(event => event.event === "auth_session_result").length).toBe(1);
