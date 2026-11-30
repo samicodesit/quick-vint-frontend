@@ -825,6 +825,34 @@ async function getStoredCheckoutEmail(session) {
   );
 }
 
+async function getBillingPortal({ email, expectedUserId }) {
+  try {
+    const expectedEmail = normalizeEmail(email);
+    if (!expectedEmail) return null;
+    const session = await ensureValidToken(
+      { entryPoint: "billing_portal" },
+      { allowUsable: true, expectedUserId },
+    );
+    if (!session?.access_token || !session.user?.id ||
+        normalizeEmail(session.user.email) !== expectedEmail) return null;
+
+    const response = await fetch(`${API_BASE}/api/stripe/create-portal`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      signal: AbortSignal.timeout(7500),
+    });
+    if (!response.ok) return null;
+    const { url } = await response.json();
+    const portal = new URL(url);
+    if (portal.origin !== "https://billing.stripe.com" || portal.username || portal.password) return null;
+    const currentUser = (await getStoredSession())?.user;
+    if (currentUser?.id !== session.user.id || normalizeEmail(currentUser.email) !== expectedEmail) return null;
+    return { url: portal.href };
+  } catch {
+    return null;
+  }
+}
+
 async function createCheckout(message = {}) {
   const session = await ensureValidToken({ entryPoint: "checkout" });
   if (message.expectedAccountId && session?.user?.id !== message.expectedAccountId) {
@@ -2744,6 +2772,12 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     return false;
   }
 
+  if (message?.type === "GET_BILLING_PORTAL") {
+    if (!sender.url || !/^https:\/\/autolister\.app\/pricing\/?(?:[?#]|$)/.test(sender.url)) return false;
+    getBillingPortal(message).then(sendResponse);
+    return true;
+  }
+
   if (message?.type === "GET_USER_PROFILE") {
     chrome.storage.local.get(["supabaseSession", "userProfile"], (data) => {
       sendResponse(
@@ -2868,6 +2902,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           user: supabaseSession?.user || null,
           profile: userProfile || null,
         });
+        break;
+
+      case "GET_BILLING_PORTAL":
+        sendResponse(sender.id === chrome.runtime.id ? await getBillingPortal(message) : null);
         break;
 
       case "GET_ACCESS_TOKEN":

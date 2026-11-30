@@ -990,7 +990,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const profile = userProfile || null;
     const tier = normalizeTier(profile?.subscription_tier);
 
-    return { ok: true, email: sessionResult.email, profile, tier };
+    return { ok: true, email: sessionResult.email, userId: sessionResult.userId, profile, tier };
   }
 
   async function getVerifiedBillingPortalState() {
@@ -1247,15 +1247,14 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       trackGrowthEvent("billing_portal_start", { source: "extension_popup" });
-      const res = await fetch(`${API_BASE}/api/stripe/create-portal`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: portalState.email }),
+      const portal = await sendRuntimeMessage({
+        type: "GET_BILLING_PORTAL",
+        email: portalState.email,
+        expectedUserId: portalState.userId,
       });
-      const { url } = await res.json();
-      if (res.ok && url) {
+      if (portal?.url) {
         trackGrowthEvent("billing_portal_opened", { source: "extension_popup" });
-        await chrome.tabs.create({ url });
+        await chrome.tabs.create({ url: portal.url });
       } else {
         showMessage("Unable to open the subscription page.", "error");
       }

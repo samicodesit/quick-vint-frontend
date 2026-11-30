@@ -400,6 +400,38 @@ test("successful auth responses keep their status, headers and body without retr
 const accessReply = (harness, extra = {}) => new Promise(resolve =>
   harness.internalListener({ type: "GET_ACCESS_TOKEN", ...extra }, {}, resolve));
 
+test("pricing gets a Stripe portal URL using the matching extension session", async () => {
+  const url = "https://billing.stripe.com/p/session/fixture";
+  const message = { type: "GET_BILLING_PORTAL", email: "SELLER@example.com", expectedUserId: "user-1" };
+  const sender = { origin: "https://autolister.app", url: "https://autolister.app/pricing" };
+  const requests = [];
+  const options = {
+    initialStorage: {
+      supabaseSession: {
+        access_token: "verified-access",
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        user: { id: "user-1", email: "seller@example.com" },
+      },
+    },
+    fetch: async (endpoint, request) => {
+      requests.push({ endpoint, authorization: request.headers.Authorization });
+      return new Response(JSON.stringify({ url }));
+    },
+  };
+
+  const { response } = await runBackgroundHandoff(message, sender, options);
+  assert.deepEqual({ ...response }, { url });
+  assert.deepEqual(requests, [{
+    endpoint: "https://autolister.app/api/stripe/create-portal",
+    authorization: "Bearer verified-access",
+  }]);
+
+  assert.equal((await runBackgroundHandoff({ ...message, expectedUserId: "other-user" }, sender, options)).response, null);
+  assert.equal((await runBackgroundHandoff({ ...message, email: "other@example.com" }, sender, options)).response, null);
+  assert.equal((await runBackgroundHandoff(message, { url: "https://example.com/pricing" }, options)).response, undefined);
+  assert.equal(requests.length, 1);
+});
+
 test("a still-valid access token does not wait for a stalled renewal", async () => {
   const options = { runScheduledTimers: false };
   const harness = await runBackgroundHandoff({ type: "PING" }, undefined, options);

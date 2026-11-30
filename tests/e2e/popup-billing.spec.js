@@ -154,6 +154,20 @@ async function installPopupHarness(page, options = {}) {
                       expires_at: storage.supabaseSession.expires_at || null,
                     }
                   : { ok: false, reason: "no_session" });
+            } else if (message?.type === "GET_BILLING_PORTAL") {
+              const session = storage.supabaseSession;
+              if (message.expectedUserId !== session?.user.id || message.email !== session.user.email) {
+                callback?.(null);
+                return;
+              }
+              fetch("https://autolister.app/api/stripe/create-portal", {
+                method: "POST",
+                headers: { Authorization: `Bearer ${session.access_token}` },
+              })
+                .then((result) => result.ok ? result.json() : null)
+                .then(callback)
+                .catch(() => callback?.(null));
+              return;
             } else if (message?.type === "GET_USER_USAGE_COUNT") {
               response =
                 storage.userUsageCount || {
@@ -246,7 +260,7 @@ test.describe("popup billing portal", () => {
       route.fulfill({ status: 204, body: "" }),
     );
     await page.route("https://autolister.app/api/stripe/create-portal", (route) => {
-      portalRequests.push(route.request().postDataJSON());
+      portalRequests.push(route.request().headers().authorization);
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -277,7 +291,7 @@ test.describe("popup billing portal", () => {
 
     await page.locator("#manageBtn").click();
     await expect.poll(() => portalRequests.length).toBe(1);
-    expect(portalRequests[0]).toEqual({ email: "seller@example.com" });
+    expect(portalRequests[0]).toBe("Bearer stored-access-token");
     await expect
       .poll(() => page.evaluate(() => window.__popupHarness.openedUrls))
       .toEqual(["https://billing.test/session"]);
@@ -423,7 +437,7 @@ test.describe("popup billing portal", () => {
       route.fulfill({ status: 204, body: "" }),
     );
     await page.route("https://autolister.app/api/stripe/create-portal", (route) => {
-      portalRequests.push(route.request().postDataJSON());
+      portalRequests.push(route.request().headers().authorization);
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -444,7 +458,7 @@ test.describe("popup billing portal", () => {
     await expect
       .poll(() => portalRequests.length, { message: "portal request count" })
       .toBe(1);
-    expect(portalRequests[0]).toEqual({ email: "seller@example.com" });
+    expect(portalRequests[0]).toBe("Bearer stored-access-token");
 
     await expect.poll(() => page.evaluate(() => window.__popupHarness.openedUrls)).toEqual(["https://billing.test/session"]);
 
@@ -460,7 +474,7 @@ test.describe("popup billing portal", () => {
     const portalRequests = [];
     const trackedEvents = [];
     await page.route("https://autolister.app/api/stripe/create-portal", (route) => {
-      portalRequests.push(route.request().postDataJSON());
+      portalRequests.push(route.request().headers().authorization);
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -508,7 +522,7 @@ test.describe("popup billing portal", () => {
     const portalRequests = [];
     const trackedEvents = [];
     await page.route("https://autolister.app/api/stripe/create-portal", (route) => {
-      portalRequests.push(route.request().postDataJSON());
+      portalRequests.push(route.request().headers().authorization);
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -645,7 +659,7 @@ test.describe("popup billing portal", () => {
       route.fulfill({ status: 204, body: "" }),
     );
     await page.route("https://autolister.app/api/stripe/create-portal", async (route) => {
-      portalRequests.push(route.request().postDataJSON());
+      portalRequests.push(route.request().headers().authorization);
       await new Promise((resolve) => {
         releasePortal = resolve;
       });
