@@ -567,7 +567,11 @@ for (const outcome of ["silent_renewed", "signed_in", "sdk_renewed", "handoff_si
       } else if (outcome === "sdk_renewed") {
         await flow.worker.evaluate(session => supabaseClient.auth.refreshSession({ refresh_token: session.refresh_token }), flow.session);
       } else {
-        await flow.worker.evaluate(() => refreshTokenWithRetry(1, { entryPoint: "startup_restore" }));
+        // Let the restarted worker finish its initial restore before testing a fresh renewal.
+        await expect.poll(() => flow.worker.evaluate(() => tokenRefreshPromise === null)).toBe(true);
+        const renewed = await flow.worker.evaluate(() => refreshTokenWithRetry(1, { entryPoint: "startup_restore" }));
+        expect(renewed?.access_token).toBeTruthy();
+        expect(renewed.access_token).not.toBe(flow.session.access_token);
       }
       await expect.poll(async () => {
         await flow.worker.evaluate(() => AutoListerTelemetry.flush());
