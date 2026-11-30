@@ -798,7 +798,7 @@ async function handleSignOut({ clearAccountEmail = true } = {}) {
   if (tokenRefreshTimeout) clearTimeout(tokenRefreshTimeout);
   requestedSignOuts++;
   try {
-    const { error } = await supabaseClient.auth.signOut();
+    const { error } = await supabaseClient.auth.signOut({ scope: "local" });
     if (error) throw error;
     if (clearAccountEmail) {
       await chrome.storage.local.remove([ACCOUNT_EMAIL_STORAGE_KEY]);

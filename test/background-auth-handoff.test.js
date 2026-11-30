@@ -31,6 +31,7 @@ async function runBackgroundHandoff(
   let setSessionArgs = null;
   let verifyOtpArgs = null;
   let sdkSession = null;
+  const signOutScopes = [];
   const setSessionResult = options.setSessionResult || {
     data: {
       session: {
@@ -86,7 +87,8 @@ async function runBackgroundHandoff(
         options.refreshSession ||
         (async () => ({ data: { session: null }, error: null })),
       onAuthStateChange(listener) { authStateListener = listener; },
-      signOut: async () => {
+      signOut: async (settings) => {
+        signOutScopes.push(settings?.scope || "global");
         if (options.signOutError) return { error: options.signOutError };
         authStateListener?.("SIGNED_OUT", null); return { error: null };
       },
@@ -258,11 +260,21 @@ async function runBackgroundHandoff(
     internalListener,
     telemetryEvents,
     clientOptions,
+    signOutScopes,
     fireTimer: (delay) => timers.findLast(timer => timer.delay === delay)?.callback(),
     refreshToken: () => vm.runInContext("refreshTokenWithRetry()", sandbox),
     emitAuthState: (event, session) => authStateListener(event, session),
   };
 }
+
+test("ordinary extension sign-out affects only this browser", async () => {
+  const harness = await runBackgroundHandoff({ type: "PING" });
+  const result = await new Promise(resolve =>
+    harness.internalListener({ type: "SIGN_OUT" }, {}, resolve)
+  );
+  assert.equal(result.ok, true);
+  assert.deepEqual(harness.signOutScopes, ["local"]);
+});
 
 test("exhausted token refresh retains the final sanitized provider error without changing retry timing", async () => {
   let refreshCalls = 0;
