@@ -43,3 +43,7 @@ html[data-autolister-arch-controls] .quickvint-limit-logo,
 html[data-autolister-arch-controls] #quickvint-upgrade-feedback header img {
   content: var(--autolister-arch-mark);
 }
+
+html[data-autolister-arch-controls] #quickvint-release-update-widget {
+  display: none;
+}

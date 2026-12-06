@@ -29,3 +29,25 @@ test("homepage appearance follows the first-party site across open extension con
     await fixture.close();
   }
 });
+
+test("the redesign hides the August notice for a signed-out seller with an unread update", async () => {
+  const fixture = await openBatchJourney({
+    readySelector: '[data-testid="title--input"]',
+    beforeNavigate: async ({ worker }) => worker.evaluate(async () => {
+      await chrome.storage.local.remove(["supabaseSession", "userProfile"]);
+      await chrome.storage.local.set({ archAppearance: true });
+    }),
+  });
+  try {
+    const notice = fixture.controller.locator("#quickvint-release-update-widget");
+    await expect(notice).toBeAttached();
+    await expect(notice).toBeHidden();
+    await fixture.worker.evaluate(() => chrome.storage.local.set({ archAppearance: false }));
+    await notice.getByRole("button", { name: /AutoLister AI/ }).click();
+    await expect(notice.getByRole("heading", { name: "What’s new" })).toBeVisible();
+    await fixture.worker.evaluate(() => chrome.storage.local.set({ archAppearance: true }));
+    await expect(notice).toBeHidden();
+  } finally {
+    await fixture.close();
+  }
+});
