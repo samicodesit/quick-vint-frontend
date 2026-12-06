@@ -3,9 +3,9 @@
 .al-photo-tools,
 .al-tour-card,
 .al-tour-invitation {
-  --al-accent: #5143df;
-  --al-ink: #283044;
-  --al-muted: #647084;
+  --al-accent: var(--autolister-arch-action, #5143df);
+  --al-ink: var(--autolister-arch-ink, #283044);
+  --al-muted: var(--autolister-arch-muted, #647084);
   font-family: "AutoLister Geist", Arial, sans-serif;
   color: var(--al-ink);
   font-size: 13px;
@@ -36,9 +36,9 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
-  border: 1px solid #dce0e8;
+  border: 1px solid var(--autolister-arch-line, #dce0e8);
   background: white;
-  color: #283044;
+  color: var(--autolister-arch-ink, #283044);
   border-radius: 7px;
   padding: 0 12px;
   height: 40px;
@@ -60,7 +60,7 @@
   width: auto;
   min-width: 118px;
   padding: 0 16px;
-  background: #5143df;
+  background: var(--autolister-arch-action, #5143df);
   color: white;
   border: 0;
   box-shadow: none;
@@ -79,7 +79,7 @@
   height: 18px;
 }
 .al-listing-tools #quickvint-gen-btn:hover:not(:disabled) {
-  background: #4435cb;
+  background: var(--autolister-arch-hover, #4435cb);
   transform: none;
   box-shadow: none;
 }
@@ -96,12 +96,12 @@
 .al-photo-tools button:focus-visible,
 .al-tour-card button:focus-visible,
 .al-tour-invitation button:focus-visible {
-  outline: 2px solid #5143df;
+  outline: 2px solid var(--autolister-arch-action, #5143df);
   outline-offset: 3px;
 }
 .al-listing-tools .al-tool-button:hover,
 .al-listing-tools .al-icon-button:hover {
-  background: #f4f3fc;
+  background: var(--autolister-arch-canvas, #f4f3fc);
 }
 .al-photo-tools {
   display: flex;
@@ -122,16 +122,16 @@
   min-width: 0;
   width: auto;
   padding: 0 12px;
-  border: 1px solid #cbcfe0;
+  border: 1px solid var(--autolister-arch-line, #cbcfe0);
   border-radius: 7px;
-  color: #283044;
-  background: #fafaff;
+  color: var(--autolister-arch-ink, #283044);
+  background: var(--autolister-arch-canvas, #fafaff);
   box-shadow: none;
   font-size: 13px;
   transform: none;
 }
 .al-photo-tools #quickvint-phone-btn:hover {
-  background: #f2f1fb;
+  background: var(--autolister-arch-tint, #f2f1fb);
   box-shadow: none;
   transform: none;
 }
@@ -149,7 +149,7 @@
 .al-upload-copy small {
   font-size: 12px;
   font-weight: 400;
-  color: #647084;
+  color: var(--autolister-arch-muted, #647084);
 }
 .al-listing-tools #quickvint-model-control {
   display: flex;
@@ -159,12 +159,12 @@
   padding: 0 7px 0 0;
   height: 40px;
   min-height: 40px;
-  border: 1px solid #dce0e8;
+  border: 1px solid var(--autolister-arch-line, #dce0e8);
   border-radius: 7px;
   background: white;
 }
 .al-listing-tools #quickvint-model-control.um-loading {
-  background: #fafaff;
+  background: var(--autolister-arch-canvas, #fafaff);
 }
 .al-listing-tools .um-loading #quickvint-model-btn,
 .al-listing-tools .um-loading #quickvint-model-toggle {
@@ -179,7 +179,7 @@
   inset: 0 auto 0 0;
   width: 34px;
   border-radius: 6px 0 0 6px;
-  background: #e9eaf2;
+  background: var(--autolister-arch-tint, #e9eaf2);
   animation: al-model-loading 1.3s ease-in-out infinite alternate;
 }
 .al-listing-tools .um-loading .al-model-photo {
@@ -215,7 +215,7 @@
   white-space: nowrap;
 }
 .al-listing-tools #quickvint-model-btn {
-  color: #283044;
+  color: var(--autolister-arch-ink, #283044);
 }
 .al-listing-tools #quickvint-model-btn > span:not(.um-entry-new) {
   display: inline;
@@ -232,8 +232,8 @@
   font-size: 10px;
   line-height: 16px;
   font-weight: 600;
-  color: #5b48bf;
-  background: #eeeafd;
+  color: var(--autolister-arch-action, #5b48bf);
+  background: var(--autolister-arch-tint, #eeeafd);
   padding: 0 5px;
   position: static;
   align-self: center;
@@ -281,11 +281,11 @@
   max-width: calc(100vw - 24px);
   max-height: calc(100dvh - 24px);
   overflow: auto;
-  border: 1px solid #dce0e8;
+  border: 1px solid var(--autolister-arch-line, #dce0e8);
   border-radius: 12px;
   padding: 18px;
   background: white;
-  color: #283044;
+  color: var(--autolister-arch-ink, #283044);
   box-shadow: 0 12px 36px #18213c24;
 }
 .al-listing-tools dialog.al-tools-panel::backdrop {
@@ -333,7 +333,7 @@
   border: 0;
   box-shadow: none;
   background: white;
-  color: #283044;
+  color: var(--autolister-arch-ink, #283044);
   padding: 0 12px;
   transform: none;
   font-size: 13px;
@@ -344,14 +344,14 @@
   flex: none;
 }
 .al-listing-tools .al-tools-panel > #quickvint-report-btn:hover {
-  background: #f4f3fc;
+  background: var(--autolister-arch-canvas, #f4f3fc);
   box-shadow: none;
   transform: none;
-  color: #283044;
+  color: var(--autolister-arch-ink, #283044);
 }
 .al-tools-panel > hr {
   border: 0;
-  border-top: 1px solid #e8eaf0;
+  border-top: 1px solid var(--autolister-arch-tint, #e8eaf0);
   margin: 8px 0;
 }
 .al-tools-panel .quickvint-tool-options {
@@ -370,7 +370,7 @@
 .al-tools-panel #quickvint-output-shape-toggle {
   width: 100%;
   box-shadow: none;
-  background: #f2f3f6;
+  background: var(--autolister-arch-tint, #f2f3f6);
   border: 0;
   transform: none;
 }
@@ -386,7 +386,7 @@
   white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
-  color: #505b6d;
+  color: var(--autolister-arch-muted, #505b6d);
 }
 .al-tools-panel #quickvint-description-length-toggle .quickvint-length-option {
   font-weight: 500;
@@ -399,18 +399,18 @@
   #quickvint-output-shape-toggle
   .quickvint-format-option[aria-pressed="true"] {
   background: white;
-  color: #5143df;
+  color: var(--autolister-arch-action, #5143df);
   box-shadow: 0 1px 3px #15213d19;
   transform: none;
 }
 .al-tools-panel
   #quickvint-description-length-toggle
   .quickvint-length-option:not([aria-pressed="true"]) {
-  color: #505b6d;
+  color: var(--autolister-arch-muted, #505b6d);
 }
 .al-tools-panel .quickvint-binary-toggle[aria-pressed="true"] {
   background: white;
-  color: #283044;
+  color: var(--autolister-arch-ink, #283044);
   box-shadow: none;
   border: 0;
 }
@@ -453,7 +453,7 @@
   border-radius: 6px;
 }
 .al-listing-tools .al-tools-panel .quickvint-binary-toggle:hover {
-  background: #f7f7fc;
+  background: var(--autolister-arch-canvas, #f7f7fc);
   transform: none;
   box-shadow: none;
 }
@@ -464,13 +464,13 @@
   gap: 12px;
   margin: -12px 0 20px;
   font-size: 12px;
-  color: #647084;
+  color: var(--autolister-arch-muted, #647084);
 }
 .al-text-button {
   appearance: none;
   border: 0;
   background: transparent;
-  color: #5143df;
+  color: var(--autolister-arch-action, #5143df);
   font: inherit;
   font-weight: 550;
   padding: 6px 2px;
@@ -478,7 +478,7 @@
   border-radius: 4px;
 }
 .al-tour-invitation .al-text-button:last-child {
-  color: #647084;
+  color: var(--autolister-arch-muted, #647084);
 }
 .al-tour-card {
   position: fixed;
@@ -486,7 +486,7 @@
   width: 320px;
   max-width: calc(100vw - 24px);
   padding: 18px;
-  border: 1px solid #dce0e8;
+  border: 1px solid var(--autolister-arch-line, #dce0e8);
   border-radius: 12px;
   background: #fff;
   box-shadow: 0 10px 36px #18213c29;
@@ -500,7 +500,7 @@
 }
 .al-tour-count {
   font-size: 12px;
-  color: #647084;
+  color: var(--autolister-arch-muted, #647084);
   font-variant-numeric: tabular-nums;
 }
 .al-tour-card h2 {
@@ -509,12 +509,12 @@
     Arial,
     sans-serif;
   margin: 0 0 8px;
-  color: #283044;
+  color: var(--autolister-arch-ink, #283044);
 }
 .al-tour-card p {
   font-size: 13px;
   line-height: 1.55;
-  color: #505b6d;
+  color: var(--autolister-arch-muted, #505b6d);
   margin: 0;
 }
 .al-tour-card footer {
@@ -529,7 +529,7 @@
   border: 0;
   border-radius: 7px;
   color: white;
-  background: #5143df;
+  background: var(--autolister-arch-action, #5143df);
   padding: 0 16px;
   height: 36px;
   font:
@@ -539,7 +539,7 @@
   cursor: pointer;
 }
 .al-tour-target {
-  outline: 3px solid #bdb5ff !important;
+  outline: 3px solid var(--autolister-arch-line, #bdb5ff) !important;
   outline-offset: 4px !important;
 }
 @media (min-width: 601px) {

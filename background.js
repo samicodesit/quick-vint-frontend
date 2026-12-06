@@ -1,5 +1,5 @@
 // --- IMPORTS & INITIALIZATION ---
-importScripts("lib/supabase.js", "lib/telemetry-registry.js", "lib/telemetry-core.js", "lib/telemetry-client.js", "lib/telemetry-background.js", "lib/telemetry-flow.js", "lib/auth-session-observer.js");
+importScripts("lib/appearance-toolbar.js", "lib/supabase.js", "lib/telemetry-registry.js", "lib/telemetry-core.js", "lib/telemetry-client.js", "lib/telemetry-background.js", "lib/telemetry-flow.js", "lib/auth-session-observer.js");
 
 // Observation only: one bounded pending failure, independent of auth decisions.
 const AUTH_SESSION_OBSERVATION_KEY = "autolisterAuthSessionObservation";

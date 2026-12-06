@@ -1,0 +1,33 @@
+html[data-autolister-arch-controls] {
+  --autolister-arch-action: #111315;
+  --autolister-arch-action-rgb: 17, 19, 21;
+  --autolister-arch-hover: #26292e;
+  --autolister-arch-hover-rgb: 38, 41, 46;
+  --autolister-arch-positive: #1b4d3e;
+  --autolister-arch-positive-rgb: 27, 77, 62;
+  --autolister-arch-tint: #ebf3ee;
+  --autolister-arch-tint-rgb: 235, 243, 238;
+  --autolister-arch-line: #e5e4df;
+  --autolister-arch-line-rgb: 229, 228, 223;
+  --autolister-arch-focus: #527761;
+  --autolister-arch-stone: #f3f2ee;
+  --autolister-arch-canvas: #fbfbf9;
+  --autolister-arch-canvas-rgb: 251, 251, 249;
+  --autolister-arch-ink: #111315;
+  --autolister-arch-ink-rgb: 17, 19, 21;
+  --autolister-arch-muted: #5c5f66;
+}
+
+/* Only the extension's model component reads these shared product tokens. */
+html[data-autolister-arch-controls] .um-view {
+  --mobile-brand: #111315;
+  --mobile-brand-soft: #ebf3ee;
+  --um-ink: #111315;
+  --um-accent: #1b4d3e;
+  --um-line: #e5e4df;
+  --um-soft: #ebf3ee;
+}
+
+html[data-autolister-arch-controls] .mp-preview-reopen { color: #1b4d3e; }
+html[data-autolister-arch-controls] .mp-preview-panel .mp-preview-actions button { background: #111315; }
+html[data-autolister-arch-controls] .mp-preview-panel .mp-preview-actions button:hover { background: #26292e; }
