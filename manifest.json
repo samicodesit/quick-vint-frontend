@@ -136,6 +136,7 @@
         "callback.html",
         "lib/fonts/*.woff2",
         "icons/icon48.png",
+        "icons/arch48.png",
         "images/account-paused-paywall.webp",
         "images/user-model-female.webp",
         "images/user-model-male.webp",

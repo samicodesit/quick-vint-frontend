@@ -31,3 +31,15 @@ html[data-autolister-arch-controls] .um-view {
 html[data-autolister-arch-controls] .mp-preview-reopen { color: #1b4d3e; }
 html[data-autolister-arch-controls] .mp-preview-panel .mp-preview-actions button { background: #111315; }
 html[data-autolister-arch-controls] .mp-preview-panel .mp-preview-actions button:hover { background: #26292e; }
+
+html[data-autolister-arch-controls] #settingsView .um-model-entry {
+  --mobile-brand-soft: #ebf3ee;
+  --mobile-ink: #111315;
+  border-color: #e5e4df;
+}
+
+html[data-autolister-arch-controls] #quickvint-toast .paywall-logo:not([src$="account-paused-paywall.webp"]),
+html[data-autolister-arch-controls] .quickvint-limit-logo,
+html[data-autolister-arch-controls] #quickvint-upgrade-feedback header img {
+  content: var(--autolister-arch-mark);
+}
