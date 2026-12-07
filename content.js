@@ -1073,6 +1073,7 @@
   let pendingPhoneFiles = new Set();
   let isPhoneUploadPollInFlight = false;
   let activePhoneUploadSessionId = null;
+  let singlePhoneUploadScope = null;
   let lastPhoneUploadState = null;
   let lastPhoneUploadBlockedTrackKey = null;
   let lastPhoneUploadReadyTrackKey = null;
@@ -1145,7 +1146,7 @@
   let capturedPromptUpload = null;
   let suppressNextFileInputCapture = false;
   const boundPromptUploadFileInputs = new WeakSet();
-  const capturedPromptUploadFileSignatures = new WeakMap();
+  const capturedPromptUploadChanges = new WeakSet();
   let originalPhotoRevision=0;
   try{originalPhotoRevision=Number(sessionStorage.getItem('autolisterOriginalPhotoRevision')||0);}catch{}
   const boundPromptUploadMediaGrids = new WeakSet();
@@ -3006,7 +3007,8 @@
 
   function revokeCapturedPromptUpload(reason = "replace") {
     if (!capturedPromptUpload) return;
-    cleanupCapturedPromptUploadStorage(capturedPromptUpload);
+    capturedPromptUpload.manualStorage?.controller.abort();
+    cleanupCapturedPromptUploadStorage(capturedPromptUpload, reason);
     capturedPromptUpload.files.forEach((entry) => {
       if (entry.objectUrl) {
         URL.revokeObjectURL(entry.objectUrl);
@@ -3018,19 +3020,19 @@
     }
   }
 
-  function cleanupCapturedPromptUploadStorage(upload) {
+  function cleanupCapturedPromptUploadStorage(upload, reason) {
     if (
       !upload ||
-      upload.source !== "manual_file_input" ||
-      !upload.storageSessionId ||
+      !upload.manualStorage ||
+      !upload.manualStorage.sessionId ||
       upload.storageCleanupRequested
     ) {
       return;
     }
     upload.storageCleanupRequested = true;
-    fetch(
+    const cleanup = () => fetch(
       `${PHONE_UPLOAD_API}?action=cleanup&sessionId=${encodeURIComponent(
-        upload.storageSessionId,
+        upload.manualStorage.sessionId,
       )}`,
       {
         method: "POST",
@@ -3039,6 +3041,10 @@
         keepalive: true,
       },
     ).catch(() => {});
+    // Let acknowledged legacy POSTs finish before deleting their object paths.
+    // On unload the keepalive must be submitted while this document is alive.
+    if (reason === "pagehide" || !upload.manualStorage.pending.size) cleanup();
+    else Promise.allSettled([...upload.manualStorage.pending]).then(cleanup);
   }
 
   function buildCapturedUploadFileMetadata(file, index, source) {
@@ -3076,8 +3082,12 @@
     }
 
     const capturedAt = Date.now();
+    // Storage paths remain stable when Vinted removes or reorders a photo.
+    const manualStorage = existingUpload?.manualStorage ||
+      (source === "manual_file_input" ? { nextOrder: 0, controller: new AbortController(), pending: new Set() } : null);
     const newFiles = fileList.map((file, index) => ({
       objectUrl: URL.createObjectURL(file),
+      ...(source === "manual_file_input" ? { originalFile: file, storageOrder: manualStorage.nextOrder++ } : {}),
       generateUrl:
         typeof generateUrls[index] === "string" && generateUrls[index]
           ? generateUrls[index]
@@ -3089,7 +3099,11 @@
       ),
     }));
 
-    capturedPromptUpload = {
+    capturedPromptUpload = Object.assign(existingUpload || {}, {
+      manualStorage,
+      pathname: location.pathname,
+      ownerId: batchAuthUserId,
+      form: document.querySelector(SELECTORS.fileInput)?.closest("form") || document.querySelector(SELECTORS.mediaGrid),
       source:
         existingUpload && existingUpload.source !== source
           ? "mixed_upload_sources"
@@ -3108,21 +3122,15 @@
           ].filter(Boolean),
         ),
       ],
-      storageUploadPromise: existingUpload?.storageUploadPromise || null,
-      storageUploadError: existingUpload?.storageUploadError || null,
       orderTrusted: existingUpload?.orderTrusted !== false,
       currentSetTrusted: true,
       serverComplete:
         source === "phone_upload_single" &&
         lastPhoneUploadState?.complete === true,
       files: [...existingFiles, ...newFiles],
-    };
+    });
 
-    return {
-      upload: capturedPromptUpload,
-      files: fileList,
-      startIndex: existingFiles.length,
-    };
+    return { upload: capturedPromptUpload, entries: newFiles };
   }
 
   function invalidateCapturedPromptUploadGenerationUrls(sessionId, reason) {
@@ -3214,7 +3222,8 @@
     if (removedFile?.objectUrl) {
       URL.revokeObjectURL(removedFile.objectUrl);
     }
-    capturedUpload.capturedAt = Date.now();
+    if (capturedUpload.files.length) capturedUpload.capturedAt = Date.now();
+    else revokeCapturedPromptUpload("all_photos_removed");
   }
 
   async function uploadManualFileToTempStorage(sessionId, file, order, signal, options = {}) {
@@ -3230,11 +3239,12 @@
       attempt += 1
     ) {
       attempts = attempt + 1;
-      const controller = options.prepared ? new AbortController() : null;
-      const abort = () => controller?.abort();
-      signal?.addEventListener("abort", abort, { once: true });
-      const timeout = controller ? setTimeout(abort, 30000) : null;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      if (!options.finishWriteOnCancel) signal?.addEventListener("abort", abort, { once: true });
+      const timeout = setTimeout(abort, 30000);
       try {
+        options.assertActive?.();
         signal?.throwIfAborted();
         const formData = new FormData();
         formData.append("sessionId", sessionId);
@@ -3250,7 +3260,7 @@
           {
             method: "POST",
             body: formData,
-            signal: controller?.signal || signal,
+            signal: controller.signal,
             ...(options.accessToken ? { headers: { Authorization: `Bearer ${options.accessToken}` } } : {}),
           },
         );
@@ -3285,7 +3295,7 @@
         });
         await sleep(delayMs, signal);
       } finally {
-        if (timeout) clearTimeout(timeout);
+        clearTimeout(timeout);
         signal?.removeEventListener("abort", abort);
       }
     }
@@ -3353,9 +3363,17 @@
   async function compressFileForStorageUploadOnce(file) {
     const objectUrl = URL.createObjectURL(file);
     try {
-      const result = await compressImageWithMetadata(objectUrl, 1280, 0.8);
-      const response = await fetch(result.imageUrl);
-      const blob = await response.blob();
+      const image = new Image();
+      image.src = objectUrl;
+      await image.decode();
+      const canvas = drawResizedCanvas(image, 1280);
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob(
+          (jpeg) => jpeg ? resolve(jpeg) : reject(new Error("Could not encode photo.")),
+          "image/jpeg",
+          0.8,
+        );
+      });
       return new File([blob], getCompressedUploadFileName(file), {
         type: "image/jpeg",
         lastModified: file?.lastModified || Date.now(),
@@ -3407,145 +3425,108 @@
     return normalizeBatchRemoteFiles(getPhoneUploadPhotoFiles(data?.files));
   }
 
-  async function listManualTempStorageUrls(sessionId) {
-    return (await listTempStorageFiles(sessionId)).map((file) => file.url || null);
-  }
-
   function startManualStorageUpload(registration) {
-    if (!registration?.upload || registration.upload.source !== "manual_file_input") {
-      return;
-    }
-
-    const upload = registration.upload;
-    const fileOrders = registration.fileOrders || registration.files.map((_file, offset) => registration.startIndex + offset);
-    const capturedEntries = fileOrders.map(order => upload.files[order]);
-    const sessionId = upload.storageSessionId || generateSessionId();
+    if (registration?.upload?.source !== "manual_file_input") return;
+    const { upload, entries } = registration;
+    const signal = upload.manualStorage.controller.signal;
+    const sessionId = upload.manualStorage.sessionId ||= generateSessionId();
     upload.storageSessionId = sessionId;
-    upload.storageUploadError = null;
     upload.telemetryOperationId ||= createGenerationAttemptId();
-    trackGrowthEvent("manual_upload_start", { operationId: upload.telemetryOperationId, sessionId, photoCount: registration.files.length });
+    const context = { operationId: upload.telemetryOperationId, sessionId };
+    trackGrowthEvent("manual_upload_start", { ...context, photoCount: entries.length });
 
-    const currentUploadPromise = (async () => {
-      const uploadedUrls = await mapWithConcurrency(
-        registration.files,
-        MANUAL_STORAGE_UPLOAD_CONCURRENCY,
-        async (file, offset) => {
+    const assertActive = () => {
+      if (getActiveCapturedPromptUpload() !== upload) throw new Error("Photos changed.");
+      signal.throwIfAborted();
+    };
+    const prepare = async () => {
+      // Record each successful write independently so a signing failure or a
+      // sibling retry never re-uploads already stored originals.
+      const transfer = mapWithConcurrency(entries, MANUAL_STORAGE_UPLOAD_CONCURRENCY, async (entry) => {
+        if (entry.stored || !upload.files.includes(entry)) return;
+        try {
+          assertActive();
           const url = await uploadManualFileToTempStorage(
-            sessionId,
-            file,
-            fileOrders[offset],
+            sessionId, entry.originalFile, entry.storageOrder, signal, {
+              finishWriteOnCancel: true,
+              assertActive: () => {
+                assertActive();
+                if (!upload.files.includes(entry)) throw new Error("Photo removed.");
+              },
+            },
           );
-          // Preserve each completed upload even when another photo exhausts
-          // its retries. A later Generate retries only the missing photos.
-          const entry = upload.files[fileOrders[offset]];
-          if (url && entry === capturedEntries[offset]) {
-            entry.generateUrl = url;
-            entry.generationUrlInvalidated = false;
-          }
-          return url;
-        },
-      );
-      let urls = uploadedUrls;
-      if (urls.some((url) => !url)) {
-        const listedUrls = await listManualTempStorageUrls(sessionId);
-        urls = registration.files.map(
-          (_file, offset) => listedUrls[fileOrders[offset]] || null,
-        );
-      }
-
-      urls.forEach((url, offset) => {
-        const entry = upload.files[fileOrders[offset]];
-        if (url && entry === capturedEntries[offset]) {
-          entry.generateUrl = url;
-          entry.generationUrlInvalidated = false;
+          entry.stored = true;
+          if (url) entry.generateUrl = url;
+        } catch (error) {
+          entry.uploadError = error;
+          if (upload.files.includes(entry)) throw error;
         }
       });
-
+      // A failed worker stops taking files; still sign successful sibling writes.
+      await transfer.catch(() => {});
+      assertActive();
+      const retained = entries.filter(entry => upload.files.includes(entry));
+      const unsigned = retained.filter(entry => entry.stored && !entry.generateUrl);
+      if (unsigned.length) {
+        const files = await listTempStorageFiles(sessionId, AbortSignal.any([signal, AbortSignal.timeout(30000)]));
+        const byOrder = new Map(files.map(file => [file.order, file.url]));
+        for (const entry of unsigned) {
+          entry.generateUrl = byOrder.get(entry.storageOrder) || null;
+          if (!entry.generateUrl) throw new Error("Storage did not return every photo.");
+        }
+      }
+      const failed = retained.find(entry => entry.uploadError);
+      if (failed) throw failed.uploadError;
       trackGrowthEvent("manual_upload_storage_ready", {
-        operationId: upload.telemetryOperationId, sessionId,
-        uploadedCount: urls.filter(Boolean).length,
-        expectedCount: registration.files.length,
+        ...context, uploadedCount: retained.length, expectedCount: entries.length,
       });
-    })().catch((error) => {
-      upload.storageUploadError = error?.message || String(error);
+    };
+    for (const entry of entries) entry.uploadError = null;
+    const pending = prepare().catch((error) => {
+      if (signal.aborted) return;
       trackGrowthEvent("manual_upload_storage_error", {
-        operationId: upload.telemetryOperationId, sessionId,
-        message: upload.storageUploadError,
-        expectedCount: registration.files.length,
-        order: Number.isFinite(Number(error?.uploadOrder))
-          ? Number(error.uploadOrder)
-          : null,
-        attempts: Number.isFinite(Number(error?.uploadAttempts))
-          ? Number(error.uploadAttempts)
-          : null,
-        status: Number.isFinite(Number(error?.status))
-          ? Number(error.status)
-          : null,
+        ...context,
+        message: error?.message || String(error),
+        expectedCount: entries.length,
+        order: Number.isFinite(Number(error?.uploadOrder)) ? Number(error.uploadOrder) : null,
+        attempts: Number.isFinite(Number(error?.uploadAttempts)) ? Number(error.uploadAttempts) : null,
+        status: Number.isFinite(Number(error?.status)) ? Number(error.status) : null,
       });
-      throw error;
     }).finally(() => {
+      upload.manualStorage.pending.delete(pending);
+      for (const entry of entries) entry.pending = null;
       updateButtonUI();
     });
-
-    // Preparation starts before Generate can await it. Observe its rejection
-    // immediately while retaining the error and rejected promise for retry.
-    currentUploadPromise.catch(() => {});
-    upload.storageUploadPromise = upload.storageUploadPromise
-      ? Promise.allSettled([upload.storageUploadPromise, currentUploadPromise])
-      : currentUploadPromise;
+    upload.manualStorage.pending.add(pending);
+    for (const entry of entries) entry.pending = pending;
     updateButtonUI();
   }
 
   function hasManualCapturedFilesMissingStorageUrls(upload = getActiveCapturedPromptUpload()) {
-    return Boolean(
-      upload &&
-        upload.source === "manual_file_input" &&
-        upload.currentSetTrusted !== false &&
-        !upload.storageUploadError &&
-        upload.files?.length > 0 &&
-        // Consumed/rejected storage URLs are intentionally cleared. Their
-        // retained local files remain available for a later generation; only
-        // newly captured files still awaiting storage should show Preparing.
-        upload.files.some((entry) => !entry.generateUrl && !entry.generationUrlInvalidated),
-    );
+    return upload?.source === "manual_file_input" && upload.currentSetTrusted !== false &&
+      upload.files.some(entry => entry.pending && !entry.generateUrl && !entry.generationUrlInvalidated);
   }
 
   async function waitForManualStorageUrlsForGenerate() {
     const upload = getActiveCapturedPromptUpload();
-    if (upload?.source === "manual_file_input" && upload.storageUploadError) {
-      const missing = upload.files.map((entry, order) => ({ entry, order }))
-        .filter(({ entry }) => !entry.generateUrl && !entry.generationUrlInvalidated);
-      if (!missing.length) return;
-      const files = await mapWithConcurrency(missing, MANUAL_STORAGE_UPLOAD_CONCURRENCY, async ({ entry }) => {
-        const response = await fetch(entry.objectUrl);
-        const blob = await response.blob();
-        return new File([blob], entry.metadata?.fileName || "manual-upload.jpg", {
-          type: blob.type, lastModified: entry.metadata?.fileLastModified || Date.now(),
-        });
-      });
-      if (getActiveCapturedPromptUpload() !== upload ||
-          missing.some(({ entry, order }) => upload.files[order] !== entry)) {
-        throw new Error("Could not prepare photos. Try again.");
-      }
-      startManualStorageUpload({ upload, files, fileOrders: missing.map(({ order }) => order) });
-    }
-    if (!hasManualCapturedFilesMissingStorageUrls(upload)) return;
-
-    if (upload.storageUploadPromise) {
+    if (upload?.source !== "manual_file_input" || upload.currentSetTrusted === false) return;
+    const missing = upload.files.filter(entry => !entry.generateUrl && !entry.generationUrlInvalidated);
+    if (!missing.length) return;
+    const retry = missing.filter(entry => !entry.pending);
+    if (retry.length) startManualStorageUpload({ upload, entries: retry });
+    let timer;
+    try {
       await Promise.race([
-        upload.storageUploadPromise.catch(() => null),
-        new Promise((resolve) =>
-          setTimeout(resolve, MANUAL_STORAGE_UPLOAD_WAIT_MS),
-        ),
+        Promise.all(missing.map(entry => entry.pending)),
+        new Promise((resolve) => { timer = setTimeout(resolve, MANUAL_STORAGE_UPLOAD_WAIT_MS); }),
       ]);
+    } finally {
+      clearTimeout(timer);
     }
-
-    if (upload.storageUploadError) {
+    if (getActiveCapturedPromptUpload() !== upload) throw new Error("Photos changed. Click Generate to use the current photos.");
+    if (hasManualCapturedFilesMissingStorageUrls(upload)) throw new Error("Still preparing photos. Try again in a moment.");
+    if (upload.files.some(entry => !entry.generateUrl && !entry.generationUrlInvalidated)) {
       throw new Error("Could not prepare photos. Try again.");
-    }
-
-    if (hasManualCapturedFilesMissingStorageUrls(upload)) {
-      throw new Error("Still preparing photos. Try again in a moment.");
     }
   }
 
@@ -3579,6 +3560,11 @@
 
   function getActiveCapturedPromptUpload() {
     if (!capturedPromptUpload) return null;
+    if (capturedPromptUpload.ownerId !== batchAuthUserId || capturedPromptUpload.pathname !== location.pathname ||
+        (capturedPromptUpload.form && !capturedPromptUpload.form.isConnected)) {
+      revokeCapturedPromptUpload("listing_changed");
+      return null;
+    }
     const ageMs = Date.now() - capturedPromptUpload.capturedAt;
     if (ageMs > CAPTURED_PROMPT_UPLOAD_TTL_MS) {
       revokeCapturedPromptUpload("expired");
@@ -3684,6 +3670,31 @@
     });
   }
 
+  function drawResizedCanvas(img, maxDimension) {
+    const inputWidth = img.naturalWidth || img.width;
+    const inputHeight = img.naturalHeight || img.height;
+    let width = inputWidth;
+    let height = inputHeight;
+
+    if (width > maxDimension || height > maxDimension) {
+      if (width > height) {
+        height = Math.round((height * maxDimension) / width);
+        width = maxDimension;
+      } else {
+        width = Math.round((width * maxDimension) / height);
+        height = maxDimension;
+      }
+    }
+
+    // Create canvas and draw resized image
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas;
+  }
+
   async function compressImageWithMetadata(
     imageUrl,
     maxDimension = 1280,
@@ -3699,28 +3710,10 @@
 
       img.onload = () => {
         try {
-          // Calculate new dimensions while maintaining aspect ratio
           const inputWidth = img.naturalWidth || img.width;
           const inputHeight = img.naturalHeight || img.height;
-          let width = inputWidth;
-          let height = inputHeight;
-
-          if (width > maxDimension || height > maxDimension) {
-            if (width > height) {
-              height = Math.round((height * maxDimension) / width);
-              width = maxDimension;
-            } else {
-              width = Math.round((width * maxDimension) / height);
-              height = maxDimension;
-            }
-          }
-
-          // Create canvas and draw resized image
-          const canvas = document.createElement("canvas");
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(img, 0, 0, width, height);
+          const canvas = drawResizedCanvas(img, maxDimension);
+          const { width, height } = canvas;
 
           // Convert to base64 with compression
           const base64 = canvas.toDataURL("image/jpeg", quality);
@@ -4315,31 +4308,14 @@
   }
 
   function bindPromptUploadFileCapture() {
-    const getFileListSignature = (input) =>
-      Array.from(input.files || [])
-        .map((file) =>
-          [
-            file.name || "",
-            file.type || "",
-            file.size || 0,
-            file.lastModified || 0,
-          ].join(":"),
-        )
-        .join("|");
-
-    const captureInputFiles = (input) => {
-      if (suppressNextFileInputCapture) return;
-      if (!input.files?.length) return;
-      const signature = getFileListSignature(input);
-      if (
-        signature &&
-        capturedPromptUploadFileSignatures.get(input) === signature
-      ) {
-        return;
-      }
-      if (signature) {
-        capturedPromptUploadFileSignatures.set(input, signature);
-      }
+    const captureInputFiles = (input, event) => {
+      if (suppressNextFileInputCapture || !isAuthenticated || !isListingEditorPage() || !input.files?.length) return;
+      const grid = document.querySelector(SELECTORS.mediaGrid);
+      const form = grid?.closest("form");
+      const uploader = grid?.closest('[data-testid="media-upload"]') || grid;
+      if (!grid || !(uploader.contains(input) || (form && input.form === form && input.dataset.testid === "add-photos-input"))) return;
+      if (capturedPromptUploadChanges.has(event)) return;
+      capturedPromptUploadChanges.add(event);
       const registration = registerPromptUploadFiles(input.files, "manual_file_input", {
         append: shouldAppendToCapturedPromptUpload(),
       });
@@ -4352,7 +4328,7 @@
       if (boundPromptUploadFileInputs.has(input)) return;
 
       boundPromptUploadFileInputs.add(input);
-      input.addEventListener("change", () => captureInputFiles(input));
+      input.addEventListener("change", event => captureInputFiles(input, event));
     };
 
     const bindFileInputsIn = (root = document) => {
@@ -4430,7 +4406,7 @@
         const input = event.target;
         if (!(input instanceof HTMLInputElement)) return;
         if (!input.matches?.(SELECTORS.fileInput)) return;
-        captureInputFiles(input);
+        captureInputFiles(input, event);
       },
       true,
     );
@@ -4499,12 +4475,15 @@
     if (changes.supabaseSession) {
       const nextUserId = changes.supabaseSession.newValue?.user?.id || null;
       if (nextUserId !== batchAuthUserId) {
+        singlePhoneUploadScope = null;
         document.getElementById("quickvint-upgrade-feedback")?.remove();
         listingPhotoController?.stop();
         listingModelEnabled = undefined;
         activeGenerationOutputEditCleanup?.("account_changed");
         authActionObserver?.clear();
         batchItemTask?.controller.abort();
+        revokeCapturedPromptUpload("account_changed");
+        if (activePhoneUploadSessionId) closeModal({ cancelUpload: true });
         batchAuthUserId = nextUserId;
         closeBatchModal({ cleanup: false });
         batchNavigationState = null;
@@ -15215,6 +15194,7 @@
       </div>
     `;
 
+    if (!phoneScopeIsCurrent(sessionId)) return;
     document.body.appendChild(modal);
 
     // Setup language selectors
@@ -15323,6 +15303,7 @@
   }
 
   async function requestCloseModal() {
+    const sessionId = document.getElementById(MODAL_ID)?.dataset.sessionId;
     if (isPhoneUploadGenerateInFlight || isPhoneUploadLockInFlight) {
       showToast("Finishing your photos. Wait a moment.", "info");
       return false;
@@ -15352,12 +15333,13 @@
         isPhoneUploadLockInFlight = false;
       }
     }
-    closeModal();
+    if (document.getElementById(MODAL_ID)?.dataset.sessionId === sessionId) closeModal();
     return true;
   }
 
   async function handlePhoneUploadModalGenerate(button) {
-    if (isPhoneUploadGenerateInFlight) return;
+    const sessionId = button.closest("#" + MODAL_ID)?.dataset.sessionId;
+    if (isPhoneUploadGenerateInFlight || !isPhoneUploadSessionActive(sessionId)) return;
 
     const hasPhoneUploadPhotos =
       downloadedFiles.size > 0 ||
@@ -15391,6 +15373,7 @@
         ? await getDescriptionApplyChoice(descInputBeforeGenerate)
         : "replace";
 
+      if (!isPhoneUploadSessionActive(sessionId)) return;
       if (descriptionApplyChoice === "cancel") {
         trackGrowthEvent("generate_cancelled", {
           reason: "description_apply_choice",
@@ -15400,13 +15383,14 @@
       }
 
       await lockPhoneUploadSession();
+      if (!isPhoneUploadSessionActive(sessionId)) return;
 
       await generateCurrentListing({
         descriptionApplyChoice,
         manageButtonState: true,
         showMeasurementAdvice: true,
       });
-      closeModal({ generated: true });
+      if (document.getElementById(MODAL_ID)?.dataset.sessionId === sessionId) closeModal({ generated: true });
     } catch (err) {
       restoreGenerateButton();
     } finally {
@@ -15465,6 +15449,7 @@
       "phone_upload_session_finished",
     );
 
+    if (singlePhoneUploadScope?.sessionId === sessionId) singlePhoneUploadScope = null;
     if (activePhoneUploadSessionId === sessionId) {
       activePhoneUploadSessionId = null;
     }
@@ -15478,6 +15463,10 @@
     resetPhoneUploadTransientState();
     updateButtonUI();
 
+    retirePhoneUploadSession(sessionId, reason);
+  }
+
+  function retirePhoneUploadSession(sessionId, reason) {
     if (sessionId && chrome.runtime?.id) {
       sendMessage({
         type: "PROXY_FETCH",
@@ -15537,10 +15526,18 @@
     }
 
     const sessionId = generateSessionId();
+    singlePhoneUploadScope = {
+      sessionId, owner: batchAuthUserId, pathname: location.pathname,
+      grid: document.querySelector(SELECTORS.mediaGrid),
+    };
     try {
       await openPhoneUploadSession(sessionId, "single");
     } catch (error) {
       showToast(error?.message || "Could not start phone upload. Try again.", "error");
+      return;
+    }
+    if (!phoneScopeIsCurrent(sessionId)) {
+      retirePhoneUploadSession(sessionId, "cancelled");
       return;
     }
     trackGrowthEvent("phone_upload_start", {
@@ -15555,7 +15552,17 @@
       finishPhoneUploadSession(sessionId, "cancelled");
       return;
     }
+    if (!phoneScopeIsCurrent(sessionId)) {
+      retirePhoneUploadSession(sessionId, "cancelled");
+      return;
+    }
     startPolling(sessionId);
+  }
+
+  function phoneScopeIsCurrent(sessionId) {
+    return Boolean(sessionId && singlePhoneUploadScope?.sessionId === sessionId &&
+      singlePhoneUploadScope.owner === batchAuthUserId && singlePhoneUploadScope.pathname === location.pathname &&
+      singlePhoneUploadScope.grid === document.querySelector(SELECTORS.mediaGrid));
   }
 
   function startPolling(sessionId) {
@@ -15578,7 +15585,13 @@
       startedAt: Date.now(),
       updatedAt: Date.now(),
     };
+    const receivedKeys = [];
     const poll = async () => {
+      if (activePhoneUploadSessionId !== sessionId) return;
+      if (!phoneScopeIsCurrent(sessionId)) {
+        closeModal({ cancelUpload: true });
+        return;
+      }
       if (isPhoneUploadPollInFlight) return;
 
       try {
@@ -15593,7 +15606,7 @@
 
         const response = await sendMessage({
           type: "PROXY_FETCH",
-          url: `${PHONE_UPLOAD_API}?sessionId=${sessionId}&v=2&t=${Date.now()}`,
+          url: `${PHONE_UPLOAD_API}?sessionId=${sessionId}&v=2&readyUrlsFromOrder=${downloadedFiles.size}&t=${Date.now()}`,
           options: { method: "GET" },
         });
 
@@ -15610,20 +15623,20 @@
           typeof response.data === "string"
             ? JSON.parse(response.data)
             : response.data;
-        updateLastPhoneUploadState(sessionId, data, initialImageCount);
-        updateButtonUI();
         const remoteFiles = getPhoneUploadPhotoFiles(data?.files).sort(
           (a, b) => Number(a.order || 0) - Number(b.order || 0),
         );
         const expectedCount = Number(data?.expectedCount ?? data?.count ?? 0);
-        const waveReady =
-          expectedCount > downloadedFiles.size &&
-          remoteFiles.length === expectedCount;
+        const valid = hasContiguousPhoneWave(remoteFiles, expectedCount) &&
+          receivedKeys.every((key, index) => key === phoneWaveKey(remoteFiles[index]));
+        updateLastPhoneUploadState(sessionId, data, initialImageCount, valid);
+        updateButtonUI();
+        const waveReady = expectedCount > downloadedFiles.size && valid;
         if (remoteFiles.length > 0 && waveReady) {
           const signedWave = await getSignedPhoneUploadWave(
-            sessionId,
-            downloadedFiles.size,
+            sessionId, downloadedFiles.size, remoteFiles,
           );
+          if (!isPhoneUploadSessionActive(sessionId)) return;
           const newRemoteFiles = signedWave.filter((file) => {
             const fileKey = getPhoneUploadFileKey(file);
             return (
@@ -15681,6 +15694,7 @@
                     storageSessionId: sessionId,
                   })
                 ) {
+                  receivedKeys.push(...signedWave.map(phoneWaveKey));
                   downloads.forEach((result) => {
                     if (result.file) {
                       downloadedFiles.add(result.key);
@@ -15743,7 +15757,7 @@
   }
 
   function isPhoneUploadSessionActive(sessionId) {
-    return activePhoneUploadSessionId === sessionId;
+    return activePhoneUploadSessionId === sessionId && phoneScopeIsCurrent(sessionId);
   }
 
   function getPhoneUploadFileKey(file) {
@@ -15776,22 +15790,50 @@
     return files.filter((file) => !isPhoneUploadSessionMarkerFile(file));
   }
 
-  async function getSignedPhoneUploadWave(sessionId, fromOrder) {
+  function phoneWaveKey(file) {
+    return file?.path || file?.storagePath || file?.id || file?.key || file?.name || getPhoneUploadFileKey(file);
+  }
+
+  function hasContiguousPhoneWave(files, expectedCount, fromOrder = 0) {
+    if (!expectedCount || files.length !== expectedCount) return false;
+    const keys = files.map(phoneWaveKey);
+    if (keys.some(key => !key) || new Set(keys).size !== files.length) return false;
+    // Older responses omit every order. Their keyed signing results must match
+    // the same ordered manifest before a single image can be consumed.
+    if (files.every(file => file.order == null)) {
+      return files.every((file, index) => {
+        const prefix = /^(\d{6})-/.exec(file.name || "");
+        return !prefix || Number(prefix[1]) === fromOrder + index;
+      });
+    }
+    return files.every((file, index) => file.order === fromOrder + index);
+  }
+
+  async function getSignedPhoneUploadWave(sessionId, fromOrder, listedFiles) {
+    const wave = listedFiles.slice(fromOrder);
+    const signed = file => typeof file.url === "string" && file.url.startsWith("https://");
+    if (wave.every((file, index) => file.order === fromOrder + index && signed(file))) return wave;
+
     const response = await sendMessage({
       type: "PROXY_FETCH",
       url: `${PHONE_UPLOAD_API}?sessionId=${sessionId}&v=2&includeUrls=1&fromOrder=${fromOrder}&t=${Date.now()}`,
       options: { method: "GET" },
     });
-    if (!response?.ok) {
-      throw new Error("Could not prepare received phone photos.");
+    if (!response?.ok) throw new Error("Could not prepare received phone photos.");
+    const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
+    if ((data?.expectedCount != null && Number(data.expectedCount) !== listedFiles.length) ||
+        (data?.count != null && Number(data.count) !== listedFiles.length && Number(data.count) !== wave.length)) {
+      throw new Error("Phone photos changed while signing.");
     }
-    const data =
-      typeof response.data === "string"
-        ? JSON.parse(response.data)
-        : response.data;
-    return getPhoneUploadPhotoFiles(data?.files).sort(
-      (a, b) => Number(a.order || 0) - Number(b.order || 0),
-    );
+    const files = getPhoneUploadPhotoFiles(data?.files).sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+    // Older servers can return the full signed set for a suffix request.
+    const all = fromOrder > 0 && files.length === listedFiles.length;
+    const expected = all ? listedFiles : wave;
+    if (!hasContiguousPhoneWave(files, expected.length, all ? 0 : fromOrder) ||
+        files.some((file, index) => !signed(file) || phoneWaveKey(file) !== phoneWaveKey(expected[index]))) {
+      throw new Error("Could not prepare every received phone photo.");
+    }
+    return all ? files.slice(fromOrder) : files;
   }
 
   async function downloadPhoneUploadFile(remoteFile, { signal, timeoutMs } = {}) {
@@ -15886,7 +15928,7 @@
     return true;
   }
 
-  function updateLastPhoneUploadState(sessionId, data, initialImageCount) {
+  function updateLastPhoneUploadState(sessionId, data, initialImageCount, validManifest) {
     if (!lastPhoneUploadState || lastPhoneUploadState.sessionId !== sessionId) {
       lastPhoneUploadState = {
         sessionId,
@@ -15912,12 +15954,13 @@
       complete ? responseFileCount : 0,
       complete ? downloadedFiles.size : 0,
     );
+    lastPhoneUploadState.manifestInvalid = !validManifest;
     lastPhoneUploadState.receivedCount = receivedCount;
     lastPhoneUploadState.expectedCount = expectedCount > 0 ? expectedCount : null;
     lastPhoneUploadState.complete = complete;
     lastPhoneUploadState.updatedAt = Date.now();
 
-    if (expectedCount > 0) {
+    if (validManifest && expectedCount > 0) {
       const capturedUpload = getActiveCapturedPromptUpload();
       if (
         capturedUpload?.source === "phone_upload_single" &&
@@ -15989,7 +16032,7 @@
   function getPhoneUploadCapturedReadyCount(state = lastPhoneUploadState) {
     const capturedUpload = getActiveCapturedPromptUpload();
     if (
-      !state ||
+      !state || state.manifestInvalid ||
       capturedUpload?.source !== "phone_upload_single" ||
       capturedUpload.currentSetTrusted === false ||
       capturedUpload.files.length <= 0
@@ -17870,6 +17913,9 @@
   }
 
   function normalizeBatchRemoteFiles(files) {
+    // Orderless legacy listings already arrive in manifest order. Sorting by
+    // display name here would change the manifest used to verify signatures.
+    if (files.every(file => file?.order == null)) return files.slice();
     return files
       .slice()
       .sort((a, b) => {
@@ -17992,6 +18038,7 @@
       clearInterval(batchPollInterval);
       batchPollInterval = null;
     }
+    const receivedKeys = [];
     const poll = async () => {
       if (isBatchPollInFlight || batchUploadSessionId !== sessionId) return;
 
@@ -17999,7 +18046,7 @@
         isBatchPollInFlight = true;
         const response = await sendMessage({
           type: "PROXY_FETCH",
-          url: `${PHONE_UPLOAD_API}?sessionId=${sessionId}&v=2&t=${Date.now()}`,
+          url: `${PHONE_UPLOAD_API}?sessionId=${sessionId}&v=2&readyUrlsFromOrder=${batchFetchedCount}&t=${Date.now()}`,
           options: { method: "GET" },
         });
         if (batchUploadSessionId !== sessionId) return;
@@ -18020,30 +18067,29 @@
         if (batchExpectedCount && !batchInputSource) {
           lockBatchComputerControlsForPhone();
         }
-        batchIsComplete =
-          expectedCount > 0 &&
-          metadataFiles.length === expectedCount &&
-          batchFetchedCount === expectedCount;
+        const waveReady = hasContiguousPhoneWave(metadataFiles, expectedCount) &&
+          receivedKeys.every((key, index) => key === phoneWaveKey(metadataFiles[index]));
+        batchIsComplete = waveReady && batchFetchedCount === expectedCount;
         if (metadataFiles.length !== batchLastFileCount) {
           batchLastFileCount = metadataFiles.length;
           batchLastFileChangeAt = Date.now();
         }
         const newFiles = [];
         if (
-          expectedCount > batchFetchedCount &&
-          metadataFiles.length === expectedCount
+          expectedCount > batchFetchedCount && waveReady
         ) {
           const waveStart = batchFetchedCount;
           const signedWave = await getSignedPhoneUploadWave(
-            sessionId,
-            waveStart,
+            sessionId, waveStart, metadataFiles,
           );
+          if (batchUploadSessionId !== sessionId) return;
           if (
             signedWave.length !== expectedCount - waveStart ||
             signedWave.some((file) => !file.url)
           ) {
             throw new Error("Could not prepare every received batch photo.");
           }
+          receivedKeys.push(...signedWave.map(phoneWaveKey));
           batchFetchedCount = expectedCount;
           signedWave.forEach((file) => {
             const key = getPhoneUploadFileKey(file);
@@ -19426,6 +19472,7 @@
         showMeasurementAdvice: false,
         throwOnLimit: true,
         generationMode: "batch",
+        batchItemIndex: message.itemIndex,
         telemetryMode: "wardrobe_rewrite",
         applyGeneratedOutput: false,
         descriptionFooterIncludedOverride: message.descriptionFooterIncluded,
@@ -19760,6 +19807,7 @@
     descriptionFooterIncludedOverride = null,
     languageOverrides = null,
     batchContext = null,
+    batchItemIndex = batchContext?.itemIndex,
     batchSignal = null,
   } = {}) {
     const incompletePhoneUpload = manageButtonState
@@ -20038,6 +20086,7 @@
         useBulletPoints,
         descriptionLength,
         generationMode: requestGenerationMode,
+        ...(requestGenerationMode === "batch" && { batchPosition: batchItemIndex === 1 ? "first" : "later" }),
         generationAttemptId,
         modelPhotosEligible: !/\/items\/[^/]+\/edit\/?$/.test(location.pathname) && applyGeneratedOutput && !getListingPhotoController()?.hasPairForSource(),
         modelPhotoSourceKey,

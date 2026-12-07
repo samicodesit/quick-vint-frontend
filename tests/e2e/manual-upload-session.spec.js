@@ -20,7 +20,10 @@ test("removing every manual photo retires its storage session before adding a ne
     // Real installed content script, worker, file-input events, image encoding,
     // and multipart requests. External storage and marketplace are isolated.
     const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
-    await worker.evaluate(() => {
+    await worker.evaluate(async () => {
+      await chrome.storage.local.set({ supabaseSession: {
+        access_token: "fixture-token", user: { id: "fixture-seller" },
+      } });
       globalThis.fetch = () => Promise.reject(new Error("External services isolated"));
     });
     await context.route("**/*", async route => {
@@ -64,7 +67,7 @@ test("removing every manual photo retires its storage session before adding a ne
     });
     const page = await context.newPage();
     await page.goto("https://www.vinted.nl/items/new");
-    await expect(page.locator("#quickvint-gen-btn")).toBeAttached();
+    await expect(page.locator("#quickvint-gen-btn")).toBeVisible();
     const photo = await page.evaluate(() => {
       const canvas = document.createElement("canvas");
       canvas.width = 1600; canvas.height = 1200;

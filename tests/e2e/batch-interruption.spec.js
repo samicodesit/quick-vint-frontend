@@ -144,6 +144,7 @@ test("a restarted worker reattaches to the running content item without reinject
     finish();
     await expect.poll(() => flow.cleanup.length).toBe(1);
     expect(flow.requests).toHaveLength(2);
+    expect(flow.requests.map(request => request.body.batchPosition)).toEqual(["first", "later"]);
     expect(flow.commits.size).toBe(2);
     expect(await work.evaluate(() => window.__photoInputChanges)).toBe(before);
     expect(flow.context.pages().filter(page => page.url().includes("/items/new"))).toHaveLength(3);

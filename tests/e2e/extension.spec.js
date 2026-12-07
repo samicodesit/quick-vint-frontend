@@ -5218,7 +5218,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     // The DOM still contains the tiny Vinted thumbnail. Supply a real-sized
     // original and inspect the actual multipart JPEG bytes sent to storage.
@@ -5358,7 +5358,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     const uploadBuffer = Buffer.from(tinyPngDataUrl.split(",")[1], "base64");
     await page.setInputFiles('[data-testid="add-photos-input"]', {
@@ -5445,7 +5445,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     const uploadBuffer = Buffer.from(tinyPngDataUrl.split(",")[1], "base64");
     await page.setInputFiles('[data-testid="add-photos-input"]', {
@@ -5529,7 +5529,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     const uploadBuffer = Buffer.from(tinyPngDataUrl.split(",")[1], "base64");
     await page.setInputFiles('[data-testid="add-photos-input"]', {
@@ -5587,7 +5587,7 @@ test.describe("AutoLister extension smoke flows", () => {
       requests.push(route.request().postDataJSON());
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ title: "Retained photos recovered", description: "Controlled result" }) });
     });
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.locator(".photo-box").evaluate(node => { for (let i=1;i<3;i++) { const copy=node.cloneNode(true); copy.querySelector("img").src += `#photo-${i}`; node.parentElement.appendChild(copy); } });
     await page.setInputFiles('[data-testid="add-photos-input"]', [0,1,2].map(i => ({ name: `retained-${i}.png`, mimeType: "image/png", buffer: Buffer.from(tinyPngDataUrl.split(",")[1], "base64") })));
     await expect.poll(() => attempts).toEqual([1, 3, 1]);
@@ -5631,7 +5631,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     const uploadBuffer = Buffer.from(tinyPngDataUrl.split(",")[1], "base64");
     await page.setInputFiles(
@@ -5715,7 +5715,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.evaluate(() => {
       window.__AUTOLISTER_MAX_GENERATE_REQUEST_BODY_BYTES = 100;
       const grid = document.querySelector('[data-testid="media-upload-grid"]');
@@ -5795,7 +5795,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.evaluate((src) => {
       const grid = document.querySelector('[data-testid="media-upload-grid"]');
       const box = document.createElement("div");
@@ -5858,7 +5858,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.evaluate((src) => {
       const grid = document.querySelector('[data-testid="media-upload-grid"]');
       const firstBox = grid.querySelector(".photo-box");
@@ -5934,7 +5934,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.evaluate((src) => {
       const grid = document.querySelector('[data-testid="media-upload-grid"]');
       const box = document.createElement("div");
@@ -8854,6 +8854,20 @@ test.describe("wardrobe rewrite tab", () => {
     await expect(ping()).resolves.toEqual({ ok: false, itemId: "42" });
   });
 
+  test("direct edit generation uses the single-item path", async ({ page }) => {
+    const bodies = [];
+    await page.route("https://autolister.app/api/generate", route => {
+      bodies.push(route.request().postDataJSON());
+      return route.fulfill({ json: { title: "Edited item", description: "Updated description" } });
+    });
+    await openWardrobeEditHarness(page);
+    await page.locator("#quickvint-gen-btn").click();
+    await expect(page.locator('[data-testid="title--input"]')).toHaveValue("Edited item");
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].generationMode).toBe("manual");
+    expect(bodies[0]).not.toHaveProperty("batchPosition");
+  });
+
   test("wardrobe language overrides keep fields and stored defaults unchanged in review", async ({ page }) => {
     const bodies = [];
     await page.route("https://autolister.app/api/events/track", (route) => route.fulfill({ status: 204, body: "" }));
@@ -8864,10 +8878,10 @@ test.describe("wardrobe rewrite tab", () => {
     await openWardrobeEditHarness(page, "42", { initialStorage: { selectedTitleLanguage: "de", selectedDescriptionLanguage: "es" } });
     await page.locator('[data-testid="title--input"]').fill("Original title");
     await page.locator('[data-testid="description--input"]').fill("Original description");
-    await expect(sendContentMessage(page, { type: "RUN_WARDROBE_REWRITE_ITEM", itemId: "42", applyMode: "review", titleLanguageCode: "fr", descriptionLanguageCode: "nl" })).resolves.toMatchObject({ ok: true });
+    await expect(sendContentMessage(page, { type: "RUN_WARDROBE_REWRITE_ITEM", itemId: "42", itemIndex: 2, totalItems: 2, applyMode: "review", titleLanguageCode: "fr", descriptionLanguageCode: "nl" })).resolves.toMatchObject({ ok: true });
     await expect(page.locator('[data-testid="title--input"]')).toHaveValue("Original title");
     await expect(page.locator('[data-testid="description--input"]')).toHaveValue("Original description");
-    expect(bodies[0]).toMatchObject({ titleLanguageCode: "fr", descriptionLanguageCode: "nl", generationMode: "batch" });
+    expect(bodies[0]).toMatchObject({ titleLanguageCode: "fr", descriptionLanguageCode: "nl", generationMode: "batch", batchPosition: "later" });
     expect(await page.evaluate(() => window.__extensionHarness.storage.selectedTitleLanguage)).toBe("de");
     expect(await page.evaluate(() => window.__extensionHarness.storage.selectedDescriptionLanguage)).toBe("es");
   });
@@ -8976,8 +8990,12 @@ test.describe("wardrobe rewrite tab", () => {
 
   test("wardrobe replace applies fields with independent undo and never saves", async ({ page }) => {
     let saves = 0;
+    const bodies = [];
     await page.route("https://autolister.app/api/events/track", (route) => route.fulfill({ status: 204, body: "" }));
-    await page.route("https://autolister.app/api/generate", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ title: "New title", description: "New description" }) }));
+    await page.route("https://autolister.app/api/generate", route => {
+      bodies.push(route.request().postDataJSON());
+      return route.fulfill({ json: { title: "New title", description: "New description" } });
+    });
     await openWardrobeEditHarness(page);
     await page.evaluate(() => {
       const sentinel = document.createElement("button");
@@ -8988,6 +9006,8 @@ test.describe("wardrobe rewrite tab", () => {
     await page.locator('[data-testid="title--input"]').fill("Original title");
     await page.locator('[data-testid="description--input"]').fill("Original description");
     await expect(sendContentMessage(page, { type: "RUN_WARDROBE_REWRITE_ITEM", itemId: "42", itemIndex: 1, totalItems: 1, applyMode: "replace", titleLanguageCode: "en", descriptionLanguageCode: "nl" })).resolves.toMatchObject({ ok: true });
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({ generationMode: "batch", batchPosition: "first" });
     await expect(page.locator('[data-testid="title--input"]')).toHaveValue("New title");
     await expect(page.locator('[data-testid="description--input"]')).toHaveValue("New description");
     await page.getByRole("button", { name: "Undo title" }).click();
