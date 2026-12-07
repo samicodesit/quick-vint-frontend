@@ -51,3 +51,38 @@ test("the redesign hides the August notice for a signed-out seller with an unrea
     await fixture.close();
   }
 });
+
+test("links a recorded homepage exposure to Chrome on the first-party origin", async () => {
+  const fixture = await openBatchJourney();
+  try {
+    const site = await fixture.context.newPage();
+    await site.route("https://autolister.app/appearance-test", route =>
+      route.fulfill({ contentType: "text/html", body: "<title>Homepage fixture</title>" }),
+    );
+    await site.goto("https://autolister.app/appearance-test");
+    const clientId = "fa212f2c-5fbe-4c0c-bee3-a12e0164bb24";
+    const enrolledAt = Date.now();
+    const stored = () => fixture.worker.evaluate(async () =>
+      (await chrome.storage.local.get("homepageVisit")).homepageVisit,
+    );
+    await site.evaluate(({clientId, enrolledAt}) => {
+      localStorage.setItem("autolister.landing-redesign.v1", JSON.stringify({ id: "landing-redesign-v1", variant: "a", enrolledAt }));
+      localStorage.setItem("autolister.web-client.v1", clientId);
+      localStorage.setItem("autolister.landing-redesign.v1.exposed", "1");
+      document.dispatchEvent(new Event("autolister:homepage-exposure"));
+    }, {clientId, enrolledAt});
+    await expect.poll(stored).toEqual({ clientId, enrolledAt });
+    await fixture.start();
+    await expect.poll(() => fixture.requests[0]?.body.analyticsClientId).toBe(clientId);
+    await expect.poll(() => fixture.cleanup.length).toBe(1);
+    expect(fixture.requests).toHaveLength(1);
+    await site.evaluate(() => {
+      localStorage.removeItem("autolister.landing-redesign.v1.exposed");
+      document.dispatchEvent(new Event("autolister:homepage-exposure"));
+    });
+    await expect.poll(stored).toBeNull();
+    expect(fixture.requests).toHaveLength(1);
+  } finally {
+    await fixture.close();
+  }
+});

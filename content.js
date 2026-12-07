@@ -4478,8 +4478,10 @@
 
   // --- AUTHENTICATION & STATE SYNC ---
 
+  let homepageVisit;
   function initializeAuthState() {
-    chrome.storage.local.get("supabaseSession", ({ supabaseSession }) => {
+    chrome.storage.local.get(["supabaseSession", "homepageVisit"], ({ supabaseSession, homepageVisit: storedVisit }) => {
+      homepageVisit = storedVisit;
       batchAuthUserId = supabaseSession?.user?.id || null;
       void getListingPhotoController()?.restore();
       isAuthenticated = !!supabaseSession?.access_token;
@@ -4493,6 +4495,7 @@
   }
 
   chrome.storage.onChanged.addListener((changes) => {
+    if (changes.homepageVisit) homepageVisit = changes.homepageVisit.newValue;
     if (changes.supabaseSession) {
       const nextUserId = changes.supabaseSession.newValue?.user?.id || null;
       if (nextUserId !== batchAuthUserId) {
@@ -20045,6 +20048,9 @@
           await prepareImagesForGenerate(entries, options);
         const requestBody = {
           ...baseRequestBody,
+          ...(homepageVisit?.enrolledAt <= Date.now() && Date.now() - homepageVisit.enrolledAt < 7 * 86400000
+            ? { analyticsClientId: homepageVisit.clientId }
+            : {}),
           imageUrls: preparedImages,
           imageMetadata,
         };
