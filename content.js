@@ -19469,6 +19469,7 @@
         showMeasurementAdvice: false,
         throwOnLimit: true,
         generationMode: "batch",
+        batchItemIndex: message.itemIndex,
         telemetryMode: "wardrobe_rewrite",
         applyGeneratedOutput: false,
         descriptionFooterIncludedOverride: message.descriptionFooterIncluded,
@@ -19803,6 +19804,7 @@
     descriptionFooterIncludedOverride = null,
     languageOverrides = null,
     batchContext = null,
+    batchItemIndex = batchContext?.itemIndex,
     batchSignal = null,
   } = {}) {
     const incompletePhoneUpload = manageButtonState
@@ -20081,6 +20083,7 @@
         useBulletPoints,
         descriptionLength,
         generationMode: requestGenerationMode,
+        ...(requestGenerationMode === "batch" && { batchPosition: batchItemIndex === 1 ? "first" : "later" }),
         generationAttemptId,
         modelPhotosEligible: !/\/items\/[^/]+\/edit\/?$/.test(location.pathname) && applyGeneratedOutput && !getListingPhotoController()?.hasPairForSource(),
         modelPhotoSourceKey,

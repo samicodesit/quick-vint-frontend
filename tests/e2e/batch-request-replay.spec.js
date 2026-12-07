@@ -22,6 +22,7 @@ test("a committed generation whose responses were lost replays its exact request
     await expect.poll(() => flow.requests.length).toBe(beforeResume + 1);
     expect(flow.requests[beforeResume].id).toBe(flow.requests[0].id);
     expect(flow.requests[beforeResume].rawBody).toBe(flow.requests[0].rawBody);
+    expect(flow.requests[beforeResume].body.batchPosition).toBe("first");
     expect(flow.commits.size).toBe(1);
     expect(flow.context.pages().filter(page => page !== flow.controller && page.url().includes("/items/new"))).toHaveLength(2);
     expect(firstWork.isClosed()).toBe(false);
