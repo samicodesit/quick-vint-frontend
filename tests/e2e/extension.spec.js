@@ -5218,7 +5218,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     // The DOM still contains the tiny Vinted thumbnail. Supply a real-sized
     // original and inspect the actual multipart JPEG bytes sent to storage.
@@ -5358,7 +5358,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     const uploadBuffer = Buffer.from(tinyPngDataUrl.split(",")[1], "base64");
     await page.setInputFiles('[data-testid="add-photos-input"]', {
@@ -5445,7 +5445,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     const uploadBuffer = Buffer.from(tinyPngDataUrl.split(",")[1], "base64");
     await page.setInputFiles('[data-testid="add-photos-input"]', {
@@ -5529,7 +5529,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     const uploadBuffer = Buffer.from(tinyPngDataUrl.split(",")[1], "base64");
     await page.setInputFiles('[data-testid="add-photos-input"]', {
@@ -5587,7 +5587,7 @@ test.describe("AutoLister extension smoke flows", () => {
       requests.push(route.request().postDataJSON());
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ title: "Retained photos recovered", description: "Controlled result" }) });
     });
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.locator(".photo-box").evaluate(node => { for (let i=1;i<3;i++) { const copy=node.cloneNode(true); copy.querySelector("img").src += `#photo-${i}`; node.parentElement.appendChild(copy); } });
     await page.setInputFiles('[data-testid="add-photos-input"]', [0,1,2].map(i => ({ name: `retained-${i}.png`, mimeType: "image/png", buffer: Buffer.from(tinyPngDataUrl.split(",")[1], "base64") })));
     await expect.poll(() => attempts).toEqual([1, 3, 1]);
@@ -5631,7 +5631,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
 
     const uploadBuffer = Buffer.from(tinyPngDataUrl.split(",")[1], "base64");
     await page.setInputFiles(
@@ -5715,7 +5715,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.evaluate(() => {
       window.__AUTOLISTER_MAX_GENERATE_REQUEST_BODY_BYTES = 100;
       const grid = document.querySelector('[data-testid="media-upload-grid"]');
@@ -5795,7 +5795,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.evaluate((src) => {
       const grid = document.querySelector('[data-testid="media-upload-grid"]');
       const box = document.createElement("div");
@@ -5858,7 +5858,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.evaluate((src) => {
       const grid = document.querySelector('[data-testid="media-upload-grid"]');
       const firstBox = grid.querySelector(".photo-box");
@@ -5934,7 +5934,7 @@ test.describe("AutoLister extension smoke flows", () => {
       });
     });
 
-    await openContentHarness(page);
+    await openContentHarness(page, null, { pageUrl: "https://www.vinted.nl/items/new" });
     await page.evaluate((src) => {
       const grid = document.querySelector('[data-testid="media-upload-grid"]');
       const box = document.createElement("div");

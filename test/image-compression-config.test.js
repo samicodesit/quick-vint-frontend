@@ -19,7 +19,7 @@ test("extension image compression defaults use standardized JPEG quality", () =>
   );
   assert.match(
     content,
-    /compressImageWithMetadata\(objectUrl, 1280, 0\.8\)/,
+    /drawResizedCanvas\(image, 1280\);[\s\S]*?canvas\.toBlob\([\s\S]*?"image\/jpeg",\s*0\.8,/,
   );
   assert.match(
     content,
