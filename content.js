@@ -1048,6 +1048,7 @@
   const MANUAL_STORAGE_UPLOAD_RETRY_DELAYS_MS = [700, 1500];
   const PRIMARY_BUTTON_BACKGROUND =
     "linear-gradient(135deg, var(--autolister-arch-action, #5b54f0) 0%, var(--autolister-arch-hover, #4338ca) 100%)";
+  const GENERATE_BUTTON_BACKGROUND = `var(--autolister-arch-generate-background, ${PRIMARY_BUTTON_BACKGROUND})`;
   const languageDefaults = window.AutoListerLanguageDefaults;
 
   // --- STATE ---
@@ -14005,7 +14006,7 @@
       label.dataset.alCopy = busyText;
       label.textContent = globalThis.AutoListerListingCopy?.text(busyText) || busyText;
       generateBtn.style.cursor = "progress";
-      generateBtn.style.background = PRIMARY_BUTTON_BACKGROUND;
+      generateBtn.style.background = GENERATE_BUTTON_BACKGROUND;
     } else {
       generateBtn.classList.remove("is-loading");
       generateBtn.disabled = false;
@@ -14013,7 +14014,7 @@
       icon.style.display = "";
       label.dataset.alCopy = "Generate";
       label.textContent = globalThis.AutoListerListingCopy?.text("Generate") || "Generate";
-      generateBtn.style.background = PRIMARY_BUTTON_BACKGROUND;
+      generateBtn.style.background = GENERATE_BUTTON_BACKGROUND;
       generateBtn.style.cursor = "pointer";
     }
   }

@@ -5,6 +5,11 @@ html[data-autolister-arch-controls] {
   --autolister-arch-hover-rgb: 38, 41, 46;
   --autolister-arch-positive: #1b4d3e;
   --autolister-arch-positive-rgb: 27, 77, 62;
+  --autolister-arch-generate-background: linear-gradient(
+    115deg,
+    var(--autolister-arch-action) 15%,
+    var(--autolister-arch-positive) 100%
+  );
   --autolister-arch-tint: #ebf3ee;
   --autolister-arch-tint-rgb: 235, 243, 238;
   --autolister-arch-line: #e5e4df;

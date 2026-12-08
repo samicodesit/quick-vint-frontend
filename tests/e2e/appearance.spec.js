@@ -20,8 +20,13 @@ test("homepage appearance follows the first-party site across open extension con
       await expect.poll(() => popup.locator("html").evaluate(el =>
         el.hasAttribute("data-autolister-arch-controls"))).toBe(variant === "b");
       const image = () => generate.evaluate(el => getComputedStyle(el).backgroundImage);
-      if (variant === "b") await expect.poll(image).toContain("rgb(17, 19, 21)");
-      else await expect.poll(image).toBe(initial);
+      if (variant === "b") {
+        await expect.poll(image).toBe(
+          "linear-gradient(115deg, rgb(17, 19, 21) 15%, rgb(27, 77, 62) 100%)",
+        );
+      } else {
+        await expect.poll(image).toBe(initial);
+      }
       expect(await nativeTitle.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(before);
     }
     expect(fixture.requests).toHaveLength(0);
