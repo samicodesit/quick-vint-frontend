@@ -130,7 +130,7 @@ setAutolisterUninstallUrl().catch(() => {});
 // --- CONSTANTS ---
 const SUPABASE_URL = "https://jqloiovdwjaornnfvmyu.supabase.co";
 const SUPABASE_ANON_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpxbG9pb3Zkd2phb3JubmZ2bXl1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDgyMDgzMzIsImV4cCI6MjA2Mzc4NDMzMn0.iFtkUorY1UqK8zamnwgjB-yhsXe0bJAA8YFm22bzc3A";
+  "sb_publishable_bMOM9asa8-6UQtk8g9ZHBg_-bSjuJDW";
 const API_BASE = "https://autolister.app";
 function getTelemetryEndpoint() { return `${API_BASE}/api/events/track`; }
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000; // 5 minutes

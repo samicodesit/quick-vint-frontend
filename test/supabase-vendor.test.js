@@ -11,3 +11,14 @@ test("the extension ships the Supabase browser bundle from its locked dependency
   ));
   assert.equal(vendor.equals(installed), true);
 });
+
+test("all extension auth entry points share one publishable Supabase key", () => {
+  const root = path.resolve(__dirname, "..");
+  const keys = ["background.js", "callback.js", "popup.js"].map((file) => {
+    const source = fs.readFileSync(path.join(root, file), "utf8");
+    const match = source.match(/\bconst SUPABASE_ANON_KEY\s*=\s*["']([^"']+)["']/);
+    assert.ok(match?.[1].startsWith("sb_publishable_"), `${file} must use a publishable key`);
+    return match[1];
+  });
+  assert.equal(new Set(keys).size, 1, "The extension auth clients must use the same key");
+});
