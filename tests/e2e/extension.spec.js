@@ -1147,14 +1147,23 @@ async function loadExtension(options = {}) {
 
 test("the packaged SDK releases stalled auth and succeeds afterwards in the extension worker", async () => {
   test.setTimeout(60000);
-  const { context, serviceWorker } = await loadExtension();
+  const { context, serviceWorker } = await loadExtension({ offline: true });
   try {
     const result = await serviceWorker.evaluate(async () => {
       const originalFetch = globalThis.fetch;
+      const testToken = "isolated-test-token";
+      const userEndpoint = `${SUPABASE_URL}/auth/v1/user`;
       let calls = 0;
       let stalled = true;
       let aborted = false;
-      globalThis.fetch = async (_input, options) => {
+      globalThis.fetch = async (input, options) => {
+        // The worker can also fetch packaged icons while the auth call stalls.
+        if (
+          (input?.url ?? input) !== userEndpoint ||
+          new Headers(options?.headers).get("authorization") !== `Bearer ${testToken}`
+        ) {
+          return originalFetch(input, options);
+        }
         calls++;
         if (stalled) return new Promise((_resolve, reject) => {
           options.signal.addEventListener("abort", () => { aborted = true; reject(options.signal.reason); }, { once: true });
@@ -1170,10 +1179,10 @@ test("the packaged SDK releases stalled auth and succeeds afterwards in the exte
       try {
         const saved = await chrome.storage.local.get("supabaseSession");
         const start = performance.now();
-        const first = await client.auth.getUser("isolated-test-token");
+        const first = await client.auth.getUser(testToken);
         const elapsed = performance.now() - start;
         stalled = false;
-        const second = await client.auth.getUser("isolated-test-token");
+        const second = await client.auth.getUser(testToken);
         const after = await chrome.storage.local.get("supabaseSession");
         return { calls, aborted, elapsed, error: { name: first.error?.name, status: first.error?.status },
           recovered: second.data.user?.id, unchangedStorage: JSON.stringify(saved) === JSON.stringify(after) };
@@ -3978,6 +3987,7 @@ test.describe("AutoLister extension smoke flows", () => {
       expect(manifest.manifest_version).toBe(3);
       expect(manifest.background.service_worker).toBe("background.js");
       expect(manifest.content_scripts[0].js).toEqual([
+        "lib/appearance.js",
         "canary-config.js",
         "language-defaults.js",
         "lib/shared-ui-copy.js",
@@ -4000,6 +4010,11 @@ test.describe("AutoLister extension smoke flows", () => {
       ]);
       expect(manifest.content_scripts[0].css).toContain("lib/user-model.css");
       expect(manifest.content_scripts[0].css).toContain("lib/typography.css");
+      expect(manifest.content_scripts[0].css).toContain("lib/appearance.css");
+      expect(manifest.content_scripts[1]).toMatchObject({
+        matches: ["https://autolister.app/*"],
+        js: ["lib/attribution-bridge.js", "lib/appearance-bridge.js"],
+      });
       expect(manifest.web_accessible_resources.flatMap(entry => entry.resources)).toContain("lib/fonts/*.woff2");
       const packagedFont = await serviceWorker.evaluate(async () => {
         const response = await fetch(chrome.runtime.getURL("lib/fonts/geist-latin-wght-normal-19f9c925.woff2"));
