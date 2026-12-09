@@ -431,6 +431,20 @@ async function refreshTokenWithRetry(maxRetries = 3, diagnostic = {}) {
       tokenRefreshDiagnostic.ownerId = session.user?.id;
       renewalNeeded = !diagnostic.restoreOnly || isTokenNearExpiry(session);
       const sameOwner = async () => (await getStoredSession())?.user?.id === session.user?.id;
+      const handleRefreshRejection = async (rejectedToken, error, attempts) => {
+        const latest = await getStoredSession();
+        if (!latest || latest.user?.id !== session.user?.id) return null;
+        // An interactive sign-in can replace the credentials while a refresh
+        // is pending, even if the user signed in to the same account.
+        if (latest.refresh_token && latest.refresh_token !== session.refresh_token &&
+            latest.refresh_token !== rejectedToken) {
+          return latest.access_token && latest.expires_at * 1000 > Date.now() ? latest : null;
+        }
+        rejectionConfirmed = true;
+        trackRefresh("token_refresh_expired", { ...refreshErrorContext(error), attempts });
+        await handleSignOut({ clearAccountEmail: false });
+        return null;
+      };
 
       if (renewalNeeded) trackRefresh("token_refresh_start");
       refreshPhase = "restore_session";
@@ -444,10 +458,7 @@ async function refreshTokenWithRetry(maxRetries = 3, diagnostic = {}) {
       }
       if (restored.error) {
         if (isRejectedRefreshSession(restored.error)) {
-          rejectionConfirmed = true;
-          trackRefresh("token_refresh_expired", { ...refreshErrorContext(restored.error), attempts });
-          await handleSignOut({ clearAccountEmail: false });
-          return null;
+          return await handleRefreshRejection(session.refresh_token, restored.error, attempts);
         }
         // An expired access JWT is recoverable with the refresh token. The
         // server can reject it before the local clock considers it expired.
@@ -480,8 +491,9 @@ async function refreshTokenWithRetry(maxRetries = 3, diagnostic = {}) {
         }
         // SDK session reads can renew too. Their transient failures belong
         // to the existing retry loop, with the same rejection safeguards.
+        const refreshToken = restoredSession?.refresh_token || session.refresh_token;
         const { data, error } = result || await supabaseClient.auth.refreshSession({
-          refresh_token: restoredSession?.refresh_token || session.refresh_token,
+          refresh_token: refreshToken,
         });
         if (!(await sameOwner())) {
           if (error) throw error;
@@ -498,10 +510,7 @@ async function refreshTokenWithRetry(maxRetries = 3, diagnostic = {}) {
         lastRefreshError = error;
         console.warn(`Token refresh attempt ${attempt} failed:`, error?.message);
         if (isRejectedRefreshSession(error)) {
-          rejectionConfirmed = true;
-          trackRefresh("token_refresh_expired", { ...refreshErrorContext(error), attempts });
-          await handleSignOut({ clearAccountEmail: false });
-          return null;
+          return await handleRefreshRejection(refreshToken, error, attempts);
         }
 
         if (attempt < maxRetries) {

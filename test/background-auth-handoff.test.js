@@ -1228,3 +1228,45 @@ test("model bridge discards a response after the account changes in flight", asy
   assert.equal(response.ok,false);
   assert.equal(response.data,undefined);
 });
+
+for (const stage of ["restore", "refresh"]) {
+  test(`late refresh-token reuse rejection during ${stage} leaves a newer same-account sign-in intact`, async () => {
+    const saved = { access_token: "older-access", refresh_token: "older-refresh", expires_at: 2000000000, user: { id: "user-1" } };
+    const replaced = { access_token: "newer-access", refresh_token: "newer-refresh", expires_at: 2000000000, user: { id: "user-1" } };
+    let releaseRefresh, startRefresh;
+    const refreshStarted = new Promise((resolve) => { startRefresh = resolve; });
+    const result = new Promise((resolve) => { releaseRefresh = resolve; });
+    const waitForRejection = () => { startRefresh(); return result; };
+    const options = {
+      initialStorage: { supabaseSession: saved }, runScheduledTimers: false, captureTelemetry: true,
+      ...(stage === "refresh" ? { refreshSession: waitForRejection } : {}),
+    };
+    const harness = await runBackgroundHandoff({ type: "PING" }, undefined, options);
+    if (stage === "restore") options.onSetSession = waitForRejection;
+    const pending = harness.refreshToken();
+    await refreshStarted;
+    harness.emitAuthState("SIGNED_IN", replaced);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(harness.storageData.supabaseSession.refresh_token, "newer-refresh");
+    releaseRefresh({ data: { session: null }, error: { name: "AuthApiError", code: "refresh_token_already_used", status: 400 } });
+    assert.equal((await pending)?.refresh_token, "newer-refresh");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(harness.storageData.supabaseSession?.refresh_token, "newer-refresh");
+    assert.deepEqual(harness.signOutScopes, []);
+    assert.ok(!harness.telemetryEvents.some(event => event.event === "token_refresh_expired"));
+  });
+}
+
+test("a genuinely rejected refresh token can be replaced by a fresh sign-in", async () => {
+  const saved = { access_token: "old-access", refresh_token: "old-refresh", expires_at: 2000000000, user: { id: "user-1" } };
+  const options = { initialStorage: { supabaseSession: saved }, runScheduledTimers: false, captureTelemetry: true };
+  const harness = await runBackgroundHandoff({ type: "PING" }, undefined, options);
+  options.onSetSession = async () => ({ data: { session: null }, error: { name: "AuthApiError", code: "refresh_token_already_used", status: 400 } });
+  assert.equal(await harness.refreshToken(), null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(harness.storageData.supabaseSession, undefined);
+  assert.deepEqual(harness.signOutScopes, ["local"]);
+  const response = await new Promise(resolve => harness.internalListener({ type: "VERIFY_EMAIL_OTP", email: "seller@example.com", token: "123456" }, {}, resolve));
+  assert.equal(response?.ok, true);
+  assert.equal(harness.storageData.supabaseSession.refresh_token, "otp-refresh");
+});
