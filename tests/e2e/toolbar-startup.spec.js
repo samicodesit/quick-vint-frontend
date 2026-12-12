@@ -107,6 +107,35 @@ test('a ready model does not wait for the three-second discovery interval', asyn
   } finally { await f.close(); }
 });
 
+test('a denied model lookup stays hidden across toolbar ticks and recovers after reload', async () => {
+  let requests = 0;
+  let denied = true;
+  const f = await openBatchJourney({
+    beforeNavigate: async ({ context }) => {
+      await context.route('https://autolister.app/api/user/model', route => {
+        requests++;
+        return route.fulfill(denied
+          ? { status: 403, json: { code: 'account_paused', error: 'This account is paused.' } }
+          : { json: { enabled: false, model: null, invitationState: 'dismissed' } });
+      });
+    },
+  });
+  try {
+    const p = f.controller;
+    await expect.poll(() => requests).toBe(1);
+    await expect(p.locator('#quickvint-model-control')).toHaveCount(0);
+    await p.evaluate(() => dispatchEvent(new Event('autolister-listing-tools-ready')));
+    await p.waitForTimeout(6300);
+    expect(requests).toBe(1);
+    await expect(p.locator('.um-toolbar-error')).toHaveCount(0);
+    await expect(p.locator('#quickvint-phone-btn')).toBeEnabled();
+    denied = false;
+    await p.reload();
+    await expect(p.locator('#quickvint-model-toggle')).toBeEnabled();
+    expect(requests).toBe(2);
+  } finally { await f.close(); }
+});
+
 test('model failures resolve the loading state and keep core tools usable', async () => {
   const f = await openBatchJourney();
   let status = 503;
