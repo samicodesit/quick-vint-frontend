@@ -20260,7 +20260,11 @@
             if (manualPending) await checkPendingGenerationScope();
             if (!batchContext && error.generationPending) {
               const delay = Math.max([700, 1500, 3000, 5000][Math.min(Math.max(attempt - 1, 0), 3)], error.retryDelayMs);
-              await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(delay, 120000 - (Date.now() - fetchStartedAt)))));
+              const remaining = Math.max(0, 120000 - (Date.now() - fetchStartedAt));
+              await new Promise(resolve => setTimeout(resolve, Math.min(delay, remaining)));
+              // A timer can wake just before the wall-clock deadline. If the
+              // requested wait exhausted the budget, never start another POST.
+              if (delay >= remaining) throw error;
             }
             if (batchContext && attempt >= 1) {
               const waitingMessage = "Waiting for your connection. Your photos are saved.";
