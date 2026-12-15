@@ -18885,21 +18885,23 @@
     });
   }
 
-  function batchPhotoEvidence(targetCount) {
+  function batchPhotoEvidence(targetCount, photoEvidenceSince) {
     try {
       const grid = document.querySelector(SELECTORS.mediaGrid);
-      const { confirmed, count, ...counts } = AutoListerFlowEvidence.photoState(Array.from(grid?.querySelectorAll(SELECTORS.mediaImage) || []), targetCount);
-      return { ...counts, expectedPhotoCount: targetCount, confirmedPhotoCount: count,
+      const images = Array.from(grid?.querySelectorAll(SELECTORS.mediaImage) || []);
+      const { confirmed, count, ...counts } = AutoListerFlowEvidence.photoState(images, targetCount);
+      const detail = AutoListerFlowEvidence.photoFailureEvidence(images, photoEvidenceSince);
+      return { ...counts, ...detail, expectedPhotoCount: targetCount, confirmedPhotoCount: count,
         documentVisible: document.visibilityState === "visible", navigatorOnline: navigator.onLine, photoGridPresent: Boolean(grid) };
     } catch { return {}; }
   }
 
-  function waitForHostUploadedPhotos(targetCount, timeoutMs = BATCH_UPLOAD_WAIT_TIMEOUT_MS, signal = null) {
+  function waitForHostUploadedPhotos(targetCount, timeoutMs = BATCH_UPLOAD_WAIT_TIMEOUT_MS, signal = null, photoEvidenceSince = null) {
     const startedAt = Date.now();
     const failure = (message, code) => {
       const error = new Error(message);
       try {
-        error.batchEvidence = { ...batchPhotoEvidence(targetCount),
+        error.batchEvidence = { ...batchPhotoEvidence(targetCount, photoEvidenceSince),
           errorCode: code, phase: "host_photo_confirmation", durationMs: Math.max(0, Date.now() - startedAt),
         };
       } catch { /* Observation cannot change this error or its timing. */ }
@@ -19683,6 +19685,8 @@
 
       showBatchTabStatus(`${listingPrefix}: adding photos...`);
       observePhase("photo_injection");
+      let photoEvidenceSince = null;
+      try { photoEvidenceSince = performance.now(); } catch { /* Optional observation only. */ }
       if (
         !injectFilesIntoVinted(filesToInject, "phone_upload_batch", {
           generateUrls: successfulDownloads.map((result) => result.generateUrl),
@@ -19712,7 +19716,7 @@
       checkActive();
       showBatchTabStatus(`${listingPrefix}: waiting for photos to finish uploading...`);
       observePhase("host_photo_confirmation");
-      await waitForHostUploadedPhotos(initialPhotoCount + filesToInject.length, undefined, task.controller.signal);
+      await waitForHostUploadedPhotos(initialPhotoCount + filesToInject.length, undefined, task.controller.signal, photoEvidenceSince);
       checkActive();
       // Bind model results only after native previews have stable identities.
       // Keep the generated job fenced to the exact original upload and account.

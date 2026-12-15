@@ -1,0 +1,64 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+
+function load(entries = []) {
+  const root = { URL, location: { origin: 'https://www.vinted.pl' },
+    performance: { getEntriesByType: () => entries } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../lib/telemetry-flow.js'), 'utf8'), root);
+  return root;
+}
+const preview = { currentSrc: 'blob:https://www.vinted.pl/local-private-id', src: 'blob:https://www.vinted.pl/local-private-id', complete: true, naturalWidth: 480 };
+const response = status => ({ name: 'https://www.vinted.pl/api/v2/photos?private=never-capture', startTime: 120, initiatorType: 'fetch', responseStatus: status });
+
+test('photo failure evidence distinguishes a held upload from completed responses with retained previews', () => {
+  const held = load();
+  const completed = load([response(200), response(200), response(200)]);
+  assert.equal(held.AutoListerFlowEvidence.photoState([preview, preview, preview], 3).count, 0);
+  assert.equal(completed.AutoListerFlowEvidence.photoState([preview, preview, preview], 3).count, 0);
+  const before = held.AutoListerFlowEvidence.photoFailureEvidence([preview, preview, preview], 100);
+  const after = completed.AutoListerFlowEvidence.photoFailureEvidence([preview, preview, preview], 100);
+  assert.equal(before.nativePhotoRequestCount, 0);
+  assert.equal(after.nativePhotoRequestCount, 3);
+  assert.equal(after.nativePhoto2xxCount, 3);
+  assert.equal(after.loadedPreviewPhotoCount, 3);
+  assert.equal(after.hostPhotoEvidenceVersion, 1);
+  assert.equal(JSON.stringify(after).includes('private'), false);
+});
+
+test('failure evidence is scoped to this injection and same-origin photo endpoint, with bounded counts', () => {
+  const entries = [response(403), response(503), response(0),
+    { ...response(200), startTime: 90 },
+    { ...response(200), name: 'https://other.invalid/api/v2/photos' },
+    { ...response(200), name: 'https://www.vinted.pl/api/v2/item_upload/suggestions' },
+    { ...response(200), initiatorType: 'img' }];
+  const root = load(entries);
+  const result = root.AutoListerFlowEvidence.photoFailureEvidence([
+    { ...preview, src: 'https://images1.vinted.net/private-file.jpg' },
+    { ...preview, complete: false }, { ...preview, naturalWidth: 0 }], 100);
+  assert.equal(result.nativePhotoRequestCount, 3);
+  assert.equal(result.nativePhoto4xxCount, 1);
+  assert.equal(result.nativePhoto5xxCount, 1);
+  assert.equal(result.nativePhotoUnknownStatusCount, 1);
+  assert.equal(result.nativeSrcAttributePhotoCount, 1);
+  assert.equal(result.loadedPreviewPhotoCount, 1);
+  assert.equal(result.pendingPreviewPhotoCount, 1);
+  assert.equal(result.failedPreviewPhotoCount, 1);
+  const bounded = load(Array.from({ length: 300 }, () => response(200)))
+    .AutoListerFlowEvidence.photoFailureEvidence(Array.from({ length: 200 }, () => preview), 100);
+  assert.equal(bounded.nativePhotoRequestCount, 50);
+  assert.equal(bounded.nativePhotoTimingTruncated, true);
+  assert.equal(bounded.loadedPreviewPhotoCount, 100);
+  assert.equal(bounded.hostPhotoPreviewTruncated, true);
+});
+
+test('unavailable timing cannot change photo confirmation or throw into batch control', () => {
+  const root = load();
+  root.performance.getEntriesByType = () => { throw Error('timing unavailable'); };
+  const result = root.AutoListerFlowEvidence.photoFailureEvidence([preview], 100);
+  assert.equal(result.nativePhotoTimingAvailable, false);
+  assert.equal(result.nativePhotoRequestCount, 0);
+  assert.equal(root.AutoListerFlowEvidence.photoState([preview], 1).confirmed, false);
+});

@@ -100,6 +100,7 @@ async function openBatchJourney(options = {}) {
   // remain DNS-blocked; the generated certificate is disposable test data.
   let listingHtml = () => "<!doctype html><title>Fixture initializing</title>";
   let localPhotoResponse = null;
+  const hostPhotoRequests = [];
   const hostServer = https.createServer({ key: fs.readFileSync(path.join(tlsDirectory, "key.pem")), cert: fs.readFileSync(path.join(tlsDirectory, "cert.pem")) }, (request, response) => {
     const host = String(request.headers.host || "").split(":")[0];
     if (["storage.test", "images1.vinted.net"].includes(host)) {
@@ -107,6 +108,15 @@ async function openBatchJourney(options = {}) {
       const photo = localPhotoResponse?.(`https://${host}${request.url}`);
       if (photo) { response.writeHead(photo.status, { "Content-Type": photo.contentType, "Access-Control-Allow-Origin": "*" }); response.end(photo.body); }
       else { response.writeHead(503); response.end(); }
+    } else if (options.hostPhotoHttpStatus && request.url?.startsWith("/api/v2/photos")) {
+      let bytes = 0;
+      request.on("data", chunk => { bytes += chunk.length; });
+      request.on("end", () => {
+        const index = Number(new URL(request.url, "https://www.vinted.com").searchParams.get("qaIndex"));
+        hostPhotoRequests.push({ bytes, status: options.hostPhotoHttpStatus });
+        response.writeHead(options.hostPhotoHttpStatus, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ url: `https://images1.vinted.net/t/qa-${index}.png` }));
+      });
     } else if (request.url?.startsWith("/items/new")) {
       response.writeHead(200, { "Content-Type": "text/html" }); response.end(listingHtml());
     } else { response.writeHead(404); response.end(); }
@@ -179,7 +189,17 @@ async function openBatchJourney(options = {}) {
         else box.append(image);
         document.querySelector('[data-testid="media-upload-grid"]').append(box);
         const photoKey = Number(file.name.split('-').pop().split('.')[0]);
-        setTimeout(() => { image.src = 'https://images1.vinted.net/t/qa-' + photoKey + '.png'; }, ${Number(options.hostPhotoDelay || 0)});
+        if (${Boolean(options.hostPhotoHttpStatus)}) {
+          const body = new FormData(); body.append('file', file);
+          fetch('/api/v2/photos?qaIndex=' + photoKey, { method: 'POST', body }).then(async response => {
+            if (response.ok) image.src = (await response.json()).url;
+            else if (!document.querySelector('[data-native-fixture-error]')) {
+              const error = document.createElement('div'); error.dataset.nativeFixtureError = 'true';
+              error.setAttribute('aria-invalid', 'true'); error.textContent = 'Controlled native photo rejection';
+              document.querySelector('[data-testid="media-upload-grid"]').append(error);
+            }
+          }).catch(() => {});
+        } else setTimeout(() => { image.src = 'https://images1.vinted.net/t/qa-' + photoKey + '.png'; }, ${Number(options.hostPhotoDelay || 0)});
       }
     });
   </script></body>`);
@@ -211,6 +231,7 @@ async function openBatchJourney(options = {}) {
     return route.fulfill(photoResponse(route.request().url()));
   });
   await context.route("https://images1.vinted.net/**", route => route.fulfill(photoResponse(route.request().url())));
+  if (options.hostPhotoHttpStatus) await context.route("https://www.vinted.com/api/v2/photos**", route => route.continue());
   // The general batch fixture represents a usable signed-in session. Keep its
   // normal SDK reads local too; auth-specific journeys override these routes.
   await context.route("https://jqloiovdwjaornnfvmyu.supabase.co/**", async route => {
@@ -269,7 +290,7 @@ async function openBatchJourney(options = {}) {
   await expect(controller.locator(options.readySelector || "#quickvint-phone-btn")).toBeVisible();
   const sourceTabId = await worker.evaluate(async () => (await chrome.tabs.query({})).find(tab => tab.url?.includes("/items/new")).id);
   return {
-    context, get worker() { return worker; }, controller, sourceTabId, requests, commits, events, eventRequests, cleanup, unexpected, files,
+    context, get worker() { return worker; }, controller, sourceTabId, requests, commits, events, eventRequests, cleanup, unexpected, files, hostPhotoRequests,
     async restartWorker(beforeWake) {
       const cdp = await context.newCDPSession(controller);
       const versions = new Map();
