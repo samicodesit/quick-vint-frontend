@@ -2890,7 +2890,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
           const data = await result.json();
           if ((await getStoredSession())?.user?.id !== expected) throw new Error("Your account changed. Reopen your model.");
-          sendResponse(result.ok ? { ok: true, data } : { ok: false, status: result.status, error: data.error });
+          sendResponse(result.ok ? { ok: true, data } : { ok: false, status: result.status, code: data.code, error: data.error });
         } catch (error) { sendResponse({ ok: false, error: error.message || "Your model could not be loaded." }); }
         break;
       }
