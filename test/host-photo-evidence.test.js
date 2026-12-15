@@ -23,6 +23,8 @@ test('photo failure evidence distinguishes a held upload from completed response
   assert.equal(before.nativePhotoRequestCount, 0);
   assert.equal(after.nativePhotoRequestCount, 3);
   assert.equal(after.nativePhoto2xxCount, 3);
+  assert.equal(after.nativePhotoLastStatus, 200);
+  assert.equal(after.nativePhotoFirstErrorStatus, 0);
   assert.equal(after.loadedPreviewPhotoCount, 3);
   assert.equal(after.hostPhotoEvidenceVersion, 1);
   assert.equal(JSON.stringify(after).includes('private'), false);
@@ -40,6 +42,8 @@ test('failure evidence is scoped to this injection and same-origin photo endpoin
     { ...preview, complete: false }, { ...preview, naturalWidth: 0 }], 100);
   assert.equal(result.nativePhotoRequestCount, 3);
   assert.equal(result.nativePhoto4xxCount, 1);
+  assert.equal(result.nativePhotoLastStatus, 503);
+  assert.equal(result.nativePhotoFirstErrorStatus, 403);
   assert.equal(result.nativePhoto5xxCount, 1);
   assert.equal(result.nativePhotoUnknownStatusCount, 1);
   assert.equal(result.nativeSrcAttributePhotoCount, 1);

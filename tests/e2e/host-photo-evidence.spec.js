@@ -23,6 +23,8 @@ test("batch photo rejection retains bounded native HTTP evidence through the act
       loadedPreviewPhotoCount: 3,
       nativePhotoRequestCount: 3,
       nativePhoto4xxCount: 3,
+      nativePhotoLastStatus: 403,
+      nativePhotoFirstErrorStatus: 403,
       nativePhotoTimingAvailable: true,
     });
     const recovery = await flow.worker.evaluate(async () => (await chrome.storage.local.get("quickvintBatchRecovery")).quickvintBatchRecovery);
