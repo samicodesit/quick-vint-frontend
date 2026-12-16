@@ -13,6 +13,7 @@ test("batch photo rejection retains bounded native HTTP evidence through the act
     }, { timeout: 15000 }).toBeTruthy();
     const event = flow.events.find(event => event.event === "batch_paused");
     expect(flow.hostPhotoRequests).toHaveLength(3);
+    expect(flow.requests).toHaveLength(0);
     expect(flow.hostPhotoRequests.every(request => request.bytes > 0 && request.status === 403)).toBe(true);
     expect(event.context).toMatchObject({
       phase: "host_photo_confirmation",

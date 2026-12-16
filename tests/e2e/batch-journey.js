@@ -115,7 +115,7 @@ async function openBatchJourney(options = {}) {
         const index = Number(new URL(request.url, "https://www.vinted.com").searchParams.get("qaIndex"));
         hostPhotoRequests.push({ bytes, status: options.hostPhotoHttpStatus });
         response.writeHead(options.hostPhotoHttpStatus, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ url: `https://images1.vinted.net/t/qa-${index}.png` }));
+        response.end(JSON.stringify({ code: options.photoCode ?? 0, id: options.repeatPhotoId ? 1 : index+1, url: `https://images1.vinted.net/t/qa-${index}.png` }));
       });
     } else if (request.url?.startsWith("/items/new")) {
       response.writeHead(200, { "Content-Type": "text/html" }); response.end(listingHtml());
@@ -188,10 +188,20 @@ async function openBatchJourney(options = {}) {
         if (${Number(options.hostImageElementDelay || 0)}) setTimeout(() => box.append(image), ${Number(options.hostImageElementDelay || 0)});
         else box.append(image);
         document.querySelector('[data-testid="media-upload-grid"]').append(box);
-        const photoKey = Number(file.name.split('-').pop().split('.')[0]);
+        const photoKey = file.name.endsWith('-primary.jpg') ? 20
+          : file.name.endsWith('-secondary.jpg') ? 21 : Number(file.name.split('-').pop().split('.')[0]);
         if (${Boolean(options.hostPhotoHttpStatus)}) {
           const body = new FormData(); body.append('file', file);
-          fetch('/api/v2/photos?qaIndex=' + photoKey, { method: 'POST', body }).then(async response => {
+          if (${Boolean(options.nativeXhr)}) {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST','/api/v2/photos?qaIndex=' + photoKey);
+            xhr.onload = () => {
+              const result = JSON.parse(xhr.responseText);
+              if (xhr.status === 200 && result.code === 0 && !${Boolean(options.keepLocalPreview)})
+                setTimeout(() => { image.src = result.url; }, ${Number(options.hostPhotoDelay || 0)});
+            };
+            if (index !== ${Number(options.omitPhoto ?? -1)}) xhr.send(body);
+          } else fetch('/api/v2/photos?qaIndex=' + photoKey, { method: 'POST', body }).then(async response => {
             if (response.ok) image.src = (await response.json()).url;
             else if (!document.querySelector('[data-native-fixture-error]')) {
               const error = document.createElement('div'); error.dataset.nativeFixtureError = 'true';

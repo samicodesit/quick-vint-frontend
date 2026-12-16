@@ -30,7 +30,20 @@ test('photo failure evidence distinguishes a held upload from completed response
   assert.equal(JSON.stringify(after).includes('private'), false);
 });
 
-test('failure evidence is scoped to this injection and same-origin photo endpoint, with bounded counts', () => {
+test('native upload observations include the same market core host and never certify previews', () => {
+  for (const market of ['nl', 'pl', 'co.uk']) {
+    const root = load(['core.vinted.' + market, 'core.vinted.de', 'core.vinted.' + market + '.invalid',
+      'other.vinted.' + market, 'core.vinted.' + market + ':8443'].map(host => ({
+        ...response(200), initiatorType: 'xmlhttprequest', name: 'https://' + host + '/api/v2/photos'
+      })));
+    root.location.origin = 'https://www.vinted.' + market;
+    const api = root.AutoListerFlowEvidence;
+    assert.equal(api.photoFailureEvidence([preview], 100).nativePhoto2xxCount, 1);
+    assert.equal(api.photoState([preview], 1).confirmed, false);
+  }
+});
+
+test('failure evidence is scoped to this injection and market photo endpoint, with bounded counts', () => {
   const entries = [response(403), response(503), response(0),
     { ...response(200), startTime: 90 },
     { ...response(200), name: 'https://other.invalid/api/v2/photos' },

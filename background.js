@@ -1864,6 +1864,34 @@ async function recordBatchWorkStart(job, itemIndex, tabId) {
   if (latest?.following && stillActive === active.id && (await getStoredSession())?.user?.id === job.ownerId) await activateTab(tabId);
 }
 
+// Earlier tabs may finish their own model previews while the next listing
+// starts. Drain them outside the checkpoint queue so Stop remains responsive.
+// Only tabs with a durable source snapshot can have advanced while pending.
+async function waitForEarlierBatchPhotos(message, sender) {
+  const ownerId = (await getStoredSession())?.user?.id;
+  const record = await mutateBatchReviews(records => records[message.batchId]);
+  if (!ownerId || !record || record.ownerId !== ownerId || record.total !== message.itemIndex ||
+      record.currentWorkTabId !== sender?.tab?.id) return;
+  await Promise.allSettled(record.tabs.map(async (tabId, index) => {
+    if (!Number.isInteger(tabId) || tabId === sender.tab.id) return;
+    const tab = await getTabIfPresent(tabId);
+    if (!tab || tab.discarded || tab.frozen) return;
+    // A suspended tab cannot render previews. Its private job survives.
+    let onChange;
+    const suspended = new Promise(resolve => {
+      onChange = (id, info) => {
+        if (id === tabId && (info.frozen || info.discarded)) resolve();
+      };
+      chrome.tabs.onUpdated.addListener(onChange);
+    });
+    try {
+      await Promise.race([suspended, sendTabMessage(tabId, {
+        type: "WAIT_BATCH_MODEL_PREVIEWS", batchId: message.batchId, ownerId, itemIndex: index + 1,
+      })]);
+    } finally { chrome.tabs.onUpdated.removeListener(onChange); }
+  }));
+}
+
 async function recordBatchReviewCompletion(job, itemIndex, tabId) {
   const record = await mutateBatchReviews(async records => {
     const next = records[job.batchId];
@@ -3068,6 +3096,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case "MARK_BATCH_ITEM_COMPLETE":
+        if (message.awaitEarlierPhotos === true) {
+          await waitForEarlierBatchPhotos(message, sender).catch(() => {
+            console.debug("Batch review tabs unavailable.");
+          });
+        }
         sendResponse(await markBatchItemComplete(message, sender));
         break;
 

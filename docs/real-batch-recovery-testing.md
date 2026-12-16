@@ -23,10 +23,17 @@ does not inject authentication. If either login expires, complete the normal
 sign-in again in the test browser.
 
 Each run gives only its copied unpacked extension a higher fourth version
-component (for example `1.4.3.7`) for unambiguous test diagnostics. It clears
-only the dedicated profile's disposable service-worker script cache and binds
-to the newly started worker; cookies and extension local storage remain
-untouched.
+component (for example `1.4.3.7`) for unambiguous test diagnostics. The launcher
+keeps the manifest key and worker cache, checks the runtime using the popup,
+and verifies the dedicated test account before batch testing.
+
+For an explicitly authorized upload-only check, set
+`AUTOLISTER_NATIVE_UPLOAD_ONLY=1` for the launcher process. Use it without
+`-ModelPhotosOnly`. This uploads two test JPEGs on the Dutch create page
+without generating text, saving or publishing. The test matches multipart
+files by object identity and validates distinct server receipts. It checks
+the rendered URLs separately. Server acceptance alone cannot establish
+that a form with persistent previews still contains the photos.
 
 The run consumes two test-account credits. Production pins this dedicated test
 account to `gpt-5.4-mini`; normal customer generations keep the production model.
@@ -79,3 +86,15 @@ Results and screenshots are retained in `%LOCALAPPDATA%\AutoListerRealBatchTest`
 for a failure. `result.json` must report `modelPhotos.rerenderVerified: true`
 before treating native ordering as verified. An authentication gate is recorded
 as a blocker, never as a pass.
+
+## Seller batch with model photos
+
+With live testing approved, set `AUTOLISTER_LIVE_SELLER_BATCH` to `nl` or
+`pl`, and `AUTOLISTER_SELLER_FIXTURES` to a Windows directory containing
+`01.jpg`, `02.jpg`, `03.jpg`, `04.webp`, `05.jpg`, `06.jpg`, `07.jpg`
+and `08.webp`. Use the normal launcher with the dedicated account signed
+in and its model enabled. Each group uses four photos. The runner spends
+two listing credits, adds both model photos through the existing controls,
+and checks the original order, distinct native uploads and HTTP responses.
+It does not save or publish. Use the local batch-photo-receipts tests for
+failure cases, permanent local previews and overlapping model work.

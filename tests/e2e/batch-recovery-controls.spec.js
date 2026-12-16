@@ -63,6 +63,38 @@ test("simultaneous Return clicks from retained listings create one recovery cont
   }
 });
 
+test("the inline Resume and footer share one action and one generation request", async () => {
+  const flow = await pausedBatch();
+  const metadata = holdRecoveryMetadata(flow);
+  try {
+    await metadata.installed;
+    const head = flow.controller.locator(".batch-progress-head");
+    const inline = head.locator("[data-batch-resume]");
+    const footer = flow.controller.locator(".batch-recovery-resume");
+    const discard = flow.controller.locator(".batch-recovery-discard");
+    await expect(head.locator(".batch-status.warning")).toBeVisible();
+    await expect(inline).toHaveAccessibleName("Resume");
+    await expect(inline).toBeVisible();
+    await expect(footer).toBeVisible();
+    await inline.dblclick();
+    await expect.poll(() => metadata.hits).toBe(1);
+    await expect(inline).toHaveAccessibleName("Resuming");
+    for (const button of [inline, footer, discard]) await expect(button).toBeDisabled();
+    await footer.evaluate(button => button.click());
+    metadata.release();
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect.poll(() => flow.cleanup.length).toBe(1);
+    expect(metadata.hits).toBe(1);
+    expect(flow.requests).toHaveLength(2);
+    expect(flow.requests[1].id).toBe(flow.requests[0].id);
+    expect(flow.commits.size).toBe(1);
+    await expect(flow.controller.locator("[data-batch-resume]")).toHaveCount(0);
+  } finally {
+    metadata.release();
+    await flow.close();
+  }
+});
+
 test("duplicate bound Resume messages during metadata refresh start only one runner", async () => {
   const flow = await pausedBatch();
   const metadata = holdRecoveryMetadata(flow);

@@ -4003,11 +4003,17 @@ test.describe("AutoLister extension smoke flows", () => {
         "lib/user-model-client.js",
         "lib/listing-model-photos.js",
         "lib/listing-photo-client.js",
+        "lib/batch-photo-confirmation.js",
         "lib/listing-tools-copy.js",
         "lib/listing-tools-icons.js",
         "lib/listing-tools.js",
         "content.js",
       ]);
+      expect(manifest.content_scripts[2]).toMatchObject({
+        world: "MAIN", run_at: "document_start", js: ["lib/batch-photo-observer.js"],
+        matches: manifest.content_scripts[0].matches.map(pattern =>
+          pattern.replace("*://*.", "https://www.").replace("/*", "/items/new*")),
+      });
       expect(manifest.content_scripts[0].css).toContain("lib/user-model.css");
       expect(manifest.content_scripts[0].css).toContain("lib/typography.css");
       expect(manifest.content_scripts[0].css).toContain("lib/appearance.css");

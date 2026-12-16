@@ -106,6 +106,7 @@
         "lib/user-model-client.js",
         "lib/listing-model-photos.js",
         "lib/listing-photo-client.js",
+        "lib/batch-photo-confirmation.js",
         "lib/listing-tools-copy.js",
         "lib/listing-tools-icons.js",
         "lib/listing-tools.js",
@@ -128,6 +129,39 @@
         "lib/appearance-bridge.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.vinted.at/items/new*",
+        "https://www.vinted.be/items/new*",
+        "https://www.vinted.cz/items/new*",
+        "https://www.vinted.de/items/new*",
+        "https://www.vinted.dk/items/new*",
+        "https://www.vinted.es/items/new*",
+        "https://www.vinted.fi/items/new*",
+        "https://www.vinted.fr/items/new*",
+        "https://www.vinted.gr/items/new*",
+        "https://www.vinted.hr/items/new*",
+        "https://www.vinted.hu/items/new*",
+        "https://www.vinted.ie/items/new*",
+        "https://www.vinted.it/items/new*",
+        "https://www.vinted.lt/items/new*",
+        "https://www.vinted.lu/items/new*",
+        "https://www.vinted.nl/items/new*",
+        "https://www.vinted.pt/items/new*",
+        "https://www.vinted.ro/items/new*",
+        "https://www.vinted.pl/items/new*",
+        "https://www.vinted.se/items/new*",
+        "https://www.vinted.sk/items/new*",
+        "https://www.vinted.co.uk/items/new*",
+        "https://www.vinted.com.au/items/new*",
+        "https://www.vinted.com/items/new*"
+      ],
+      "js": [
+        "lib/batch-photo-observer.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ],
   "web_accessible_resources": [

@@ -246,14 +246,13 @@ test("an explicit host upload rejection stops promptly without losing source pho
   const flow = await openBatchJourney({ rejectHostPhotos: true, hostRejectMessage: "Local host rejected this photo" });
   try {
     await flow.start();
-    await expect.poll(() => flow.requests.length).toBe(1);
     await expect(flow.controller.locator(".batch-recovery-resume")).toBeVisible();
     const saved = await flow.worker.evaluate(() => chrome.storage.local.get("quickvintBatchRecovery"));
     expect(saved.quickvintBatchRecovery.completedCount).toBe(0);
     expect(saved.quickvintBatchRecovery.groups[0]).toHaveLength(2);
     expect(saved.quickvintBatchRecovery.message).toContain("Vinted");
     expect(flow.cleanup).toHaveLength(0);
-    expect(flow.requests).toHaveLength(1);
+    expect(flow.requests).toHaveLength(0);
   } finally { await flow.close(); }
 });
 

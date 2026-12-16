@@ -23,8 +23,7 @@ try {
     $resolved = [System.IO.Path]::GetFullPath($target)
     if (-not $resolved.StartsWith([System.IO.Path]::GetFullPath($testRoot) + '\', [System.StringComparison]::OrdinalIgnoreCase)) { throw "Unsafe test target: $target" }
   }
-  if (-not $ModelPhotosOnly) { Remove-Item -LiteralPath $workerScriptCache -Recurse -Force -ErrorAction SilentlyContinue }
-  robocopy $repoPath $extensionDir /MIR /XD .git node_modules coverage docs test tests tmp /XF .env .env.local node_modules /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+  robocopy $repoPath $extensionDir /MIR /XD .git node_modules coverage docs test tests tmp test-results playwright-report /XF .env .env.local node_modules /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
   if ($LASTEXITCODE -ge 8) { throw "Could not copy the extension (robocopy $LASTEXITCODE)." }
   if ($ModelPhotosOnly) {
     $contentPath = Join-Path $extensionDir "content.js"
@@ -36,7 +35,7 @@ try {
   }
   $manifestPath = Join-Path $extensionDir "manifest.json"
   $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-  if (-not $ModelPhotosOnly) { $manifest.PSObject.Properties.Remove("key") }
+  # Keep the same extension identity as the signed-in test profile.
   $extensionRevision = if (Test-Path -LiteralPath $extensionRevisionFile) {
     1 + [int](Get-Content -LiteralPath $extensionRevisionFile -Raw)
   } else {

@@ -3,6 +3,7 @@ import { writeFileSync, readFileSync, existsSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { uploadProof } from "../lib/batch-photo-observer.js";
 const { chromium } = createRequire(import.meta.url)(process.env.AUTOLISTER_PLAYWRIGHT_MODULE || "@playwright/test");
 
 const required = (name) => {
@@ -20,7 +21,12 @@ const imageTwo = required("AUTOLISTER_REAL_BATCH_IMAGE_TWO");
 const profileDirectory = String(process.env.AUTOLISTER_REAL_BATCH_PROFILE || "Default").trim();
 const recoveryOnly = process.env.AUTOLISTER_REAL_BATCH_RECOVERY_ONLY === "1";
 const modelPhotosOnly = process.env.AUTOLISTER_REAL_MODEL_PHOTOS_ONLY === "1";
-const origin = "https://www.vinted.nl";
+const uploadOnly = process.env.AUTOLISTER_NATIVE_UPLOAD_ONLY === "1";
+const sellerBatch = process.env.AUTOLISTER_LIVE_SELLER_BATCH;
+const sellerPL = sellerBatch === "pl";
+if (sellerBatch && (!["nl","pl"].includes(sellerBatch) || modelPhotosOnly || uploadOnly))
+  throw new Error("Choose exactly one live test mode");
+const origin = sellerPL ? "https://www.vinted.pl" : "https://www.vinted.nl";
 const createUrl = `${origin}/items/new`;
 // UI-only control of the dedicated login tabs. No cookies or sessions are copied.
 async function serviceLoginUi(fallbackPage) {
@@ -57,19 +63,25 @@ console.log('Launching the dedicated Chrome profile...');
 const context = await chromium.launchPersistentContext(userDataDir, {
   executablePath: browserExecutable,
   headless: false,
-  locale: "nl-NL",
+  locale: sellerPL ? "pl-PL" : "nl-NL",
   timezoneId: "Europe/Amsterdam",
   viewport: { width: 1440, height: 1000 },
   timeout: 60000,
   ignoreDefaultArgs: ['--disable-extensions'],
   args: [
-    "--disable-blink-features=AutomationControlled",
+    ...(sellerBatch ? [] : ["--disable-blink-features=AutomationControlled"]),
     `--profile-directory=${profileDirectory}`,
     `--disable-extensions-except=${extensionPath}`,
     `--load-extension=${extensionPath}`,
   ],
 });
 console.log('Browser connected. Checking extension worker...');
+if (sellerBatch) {
+  const { checkSellerBatch } = await import("./check-seller-batch.mjs");
+  try { await checkSellerBatch(context, createUrl, outputFile, required("AUTOLISTER_SELLER_FIXTURES")); }
+  finally { await context.close(); }
+  process.exit(0);
+}
 if (modelPhotosOnly) {
   const landing = context.pages()[0] || await context.newPage();
   await landing.goto(createUrl, {waitUntil:'domcontentloaded',timeout:60000});
@@ -78,11 +90,71 @@ if (modelPhotosOnly) {
 
 const diagnostics = {
   startedAt: new Date().toISOString(),
-  mode: modelPhotosOnly ? 'model_photos' : 'batch_recovery',
+  mode: uploadOnly ? 'native_upload' : modelPhotosOnly ? 'model_photos' : 'batch_recovery',
   normal: {},
   recovery: {},
   saveOrPublishClicks: 0,
 };
+
+// Observe only test uploads. Keep response bodies, IDs and URLs out of the report.
+const observations = [];
+diagnostics.uploadChecks = [];
+const returnedIds = new Set();
+const returnedUrls = new Set();
+const references = [];
+if (uploadOnly) context.on("request", request => {
+  const url = new URL(request.url());
+  if (!["www.vinted.nl", "core.vinted.nl"].includes(url.hostname) ||
+      !url.pathname.startsWith("/api/v2/item_upload/") || references.length >= 30) return;
+  const fields = [];
+  function collect(value, key = "", depth = 0) {
+    if (depth > 6) return;
+    if (value && typeof value === "object") {
+      for (const [k,v] of Object.entries(value).slice(0,50)) collect(v, key + "." + k, depth+1);
+    } else if (/photo|image/i.test(key)) fields.push(String(value));
+  }
+  try { collect(request.postDataJSON()); } catch {}
+  for (const [key,value] of url.searchParams) collect(value, key);
+  if (fields.length) references.push({ route:url.pathname.split("/").pop(), fields });
+});
+context.on("response", response => {
+  const url = new URL(response.url());
+  if (!url.hostname.endsWith(".vinted.nl") || url.pathname !== "/api/v2/photos" ||
+      observations.length >= 20) return;
+  const multipart = response.request().headers()["content-type"]?.startsWith("multipart/") || false;
+  const row = { status: response.status(), host: url.hostname, multipart, method: response.request().method(),
+    path: url.pathname.replace(/\b[\da-f-]{8,}\b/gi, "[id]") };
+  diagnostics.uploadChecks.push(row);
+  observations.push((async () => {
+    const page = response.frame().page();
+    const body = await response.json();
+    const photo = body?.photo ?? body;
+    const id = String(photo?.id ?? "");
+    row.idField = /^[1-9]\d*$/.test(id) ? (body.photo ? "photo.id" : "id") : null;
+    if (row.idField) returnedIds.add(id);
+    row.hasUrl = typeof photo?.url === "string";
+    row.successCode = body?.code === 0;
+    const urls = [photo?.url, photo?.full_size_url, ...(Array.isArray(photo?.thumbnails) ? photo.thumbnails.map(t => t?.url) : [])]
+      .filter(s => typeof s === "string" && s.startsWith("https://"));
+    for (const value of urls) returnedUrls.add(value);
+    const sample = () => page.evaluate(({ id, urls }) => {
+      const grid = document.querySelector('[data-testid="media-upload-grid"],[data-testid="media-select-grid"]');
+      const images = [...(grid?.querySelectorAll('[data-testid^="image-wrapper-"] img') || [])];
+      const controls = [...document.querySelectorAll('input[type="hidden"][name*="photo"],[data-photo-id],[data-image-id]')];
+      return {
+        images: images.length,
+        previews: images.filter(i => /^(blob|data):/.test(i.currentSrc || i.src)).length,
+        matchedId: !!id && controls.some(c => [c.value, c.dataset.photoId, c.dataset.imageId].includes(id)),
+        matchedUrl: images.some(i => urls.includes(i.src) || urls.includes(i.currentSrc)),
+        matchedSrcset: images.some(i => urls.some(url => i.srcset.split(",").some(entry => entry.trim().split(/\s+/)[0] === url))),
+        matchingAttribute: !!id && [...(grid?.querySelectorAll("*") || [])].some(e => [...e.attributes].some(a => a.value === id)),
+      };
+    }, { id: row.idField ? id : "", urls });
+    row.immediate = await sample();
+    await page.waitForTimeout(1000);
+    row.settled = await sample();
+  })().catch(() => { row.incomplete = true; }));
+});
 
 const loadedManifest=JSON.parse(readFileSync(join(extensionPath,'manifest.json'),'utf8'));
 const expectedId=loadedManifest.key ? createHash('sha256').update(Buffer.from(loadedManifest.key,'base64')).digest('hex').slice(0,32).replace(/[0-9a-f]/g,c=>String.fromCharCode(97+parseInt(c,16))) : null;
@@ -90,12 +162,17 @@ let modelRuntimePage;
 if(expectedId){
   const wake=await context.newPage();
   await wake.goto(`chrome-extension://${expectedId}/popup.html`);
-  if(modelPhotosOnly)modelRuntimePage=wake;else await wake.close();
+  modelRuntimePage=wake;
 }
+const isBatchWorker = w => {
+  const url = new URL(w.url());
+  return url.protocol === "chrome-extension:" && url.pathname === "/background.js" &&
+    (!expectedId || url.hostname === expectedId);
+};
 let worker =
   modelRuntimePage ||
-  context.serviceWorkers().find(w=>!expectedId||new URL(w.url()).hostname===expectedId) ||
-  (await context.waitForEvent("serviceworker", { predicate:w=>!expectedId||new URL(w.url()).hostname===expectedId, timeout:30000 }).catch(async error=>{
+  context.serviceWorkers().find(isBatchWorker) ||
+  (await context.waitForEvent("serviceworker", { predicate:isBatchWorker, timeout:30000 }).catch(async error=>{
     if(!modelPhotosOnly)throw error;
     console.log('Extension startup is blocked. Keeping the Vinted window open for sign-in.');
     const inspect=await context.newPage();await inspect.goto('chrome://extensions');
@@ -107,9 +184,14 @@ const extensionId = new URL(worker.url()).hostname;
 console.log('Extension worker loaded. Checking runtime...');
 const preflightPage = await context.newPage();
 await preflightPage.goto(`chrome-extension://${extensionId}/popup.html`);
-let runtimeInfo = await preflightPage.evaluate(() =>
-  chrome.runtime.sendMessage({ type: "GET_RUNTIME_INFO" })
-);
+let runtimeInfo;
+for (let retry = 0; retry < 10; retry++) {
+  runtimeInfo = await preflightPage.evaluate(() =>
+    chrome.runtime.sendMessage({ type: "GET_RUNTIME_INFO" }).catch(() => null)
+  );
+  if (runtimeInfo) break;
+  await preflightPage.waitForTimeout(500);
+}
 if (runtimeInfo?.batchDiagnosticsVersion !== 2) {
   const nextWorker = context.waitForEvent("serviceworker", { timeout: 30000 });
   await stopExtensionWorker(preflightPage);
@@ -125,9 +207,9 @@ if (runtimeInfo?.batchDiagnosticsVersion !== 2) {
 }
 
 async function getCurrentWorker() {
-  const current = context.serviceWorkers().find((candidate) => candidate.url().endsWith("/background.js"));
+  const current = context.serviceWorkers().find(isBatchWorker);
   if (current) worker = current;
-  return current || context.waitForEvent("serviceworker", { timeout: 30000 });
+  return current || context.waitForEvent("serviceworker", { predicate:isBatchWorker, timeout: 30000 });
 }
 
 async function stopExtensionWorker(page) {
@@ -170,7 +252,9 @@ if (!extensionSession.hasToken) {
 }
 if (!extensionSession.hasToken) throw new Error("AutoLister sign-in was not completed within five minutes.");
 diagnostics.extensionAccount = extensionSession.email || null;
-diagnostics.staleRecoveryDiscarded = modelPhotosOnly ? false : await worker.evaluate(async () => {
+if (!modelPhotosOnly && diagnostics.extensionAccount !== "samicodesit+ai-style-test@gmail.com")
+  throw new Error("Dedicated batch test account required.");
+diagnostics.staleRecoveryDiscarded = modelPhotosOnly || uploadOnly ? false : await worker.evaluate(async () => {
   const key = "quickvintBatchRecovery";
   const recovery = (await chrome.storage.local.get(key))[key];
   if (!recovery) return false;
@@ -287,7 +371,72 @@ async function closeOtherVintedCreatePages(keep) {
 
 try {
   await closeOtherVintedCreatePages(null);
-  if (modelPhotosOnly) {
+  if (uploadOnly) {
+    const page = await openRealCreatePage();
+    // Test only. Check whether Vinted preserves the injected File objects through multipart upload.
+    function observeTestFiles(uploadProof) {
+      const input = document.querySelector('input[data-testid="add-photos-input"]');
+      let originals = [];
+      let proof;
+      const targets = new WeakMap();
+      window.addEventListener("change", e => {
+        if (e.target !== input) return;
+        proof?.invalidate();
+        originals = [...input.files];
+        proof = originals.length ? uploadProof(originals, location.origin) : null;
+      }, true);
+      window.testAccepted = () => proof?.accepted() === true;
+      window.testFileMatches = [];
+      const open = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        targets.set(this, { method, url });
+        return open.apply(this, arguments);
+      };
+      const send = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function(body) {
+        const target = targets.get(this);
+        if (proof && target && body instanceof FormData) {
+          const files = [...body.values()].filter(f => f instanceof File);
+          const finish = proof.begin(target.method, target.url, files);
+          if (finish) {
+            window.testFileMatches.push(originals.indexOf(files[0]));
+            this.addEventListener("loadend", () => {
+              let data;
+              try { data = this.responseType === "json" ? this.response : JSON.parse(this.responseText); }
+              catch { data = null; }
+              finish(this.status, data);
+            }, { once:true });
+          }
+        }
+        return send.apply(this, arguments);
+      };
+    }
+    await page.evaluate(`(${observeTestFiles.toString()})(${uploadProof.toString()})`);
+    await page.locator('input[data-testid="add-photos-input"]').first().setInputFiles([imageOne, imageTwo]);
+    await page.waitForTimeout(10000);
+    diagnostics.nativeState = await page.evaluate(() => ({
+      fileMatches:window.testFileMatches,
+      acceptedByServer:window.testAccepted(),
+      images: [...document.querySelectorAll('[data-testid^="image-wrapper-"] img')].map(i => ({
+        scheme: new URL(i.currentSrc || i.src).protocol, loaded: i.complete && i.naturalWidth > 0
+      })),
+      resources: performance.getEntriesByType("resource").filter(e => {
+        const u = new URL(e.name);
+        return ["fetch","xmlhttprequest"].includes(e.initiatorType) &&
+          /photo|upload|media|image/.test(u.pathname) && u.hostname.endsWith(".vinted.nl");
+      }).map(e => ({host:new URL(e.name).hostname,kind:e.initiatorType,path:new URL(e.name).pathname.replace(/\b[\da-f-]{8,}\b/gi,"[id]"),status:e.responseStatus}))
+    }));
+    await Promise.all(observations);
+    diagnostics.distinctIds = returnedIds.size;
+    diagnostics.references = references.map(({route,fields}) => ({
+      route, matched:new Set(fields.filter(id => returnedIds.has(id))).size,
+      matchedUrls:new Set(fields.filter(url => returnedUrls.has(url))).size
+    }));
+    if (diagnostics.nativeState.images.length !== 2 || diagnostics.uploadChecks.length !== 2 ||
+        returnedIds.size !== 2 || diagnostics.uploadChecks.some(r => r.status !== 200 || !r.successCode || !r.settled?.matchedUrl))
+      throw new Error("Missing native photo evidence");
+    if (!diagnostics.nativeState.acceptedByServer) throw new Error("Unverified file receipts");
+  } else if (modelPhotosOnly) {
     const { checkLiveModelPhotos } = await import('./live-model-photo-check.mjs');
     diagnostics.modelPhotos = await checkLiveModelPhotos({ context, openRealCreatePage, extensionId, outputFile });
   } else {
@@ -305,6 +454,7 @@ try {
   }
 
   const recoverySource = await openRealCreatePage();
+  await getCurrentWorker();
   const recoveryModal = await prepareTwoItemBatch(recoverySource);
   await recoveryModal.locator(".batch-start").click();
   const checkpointStarted = Date.now();
@@ -419,6 +569,7 @@ try {
   diagnostics.error = error?.message || String(error);
   throw error;
 } finally {
+  await Promise.all(observations);
   writeFileSync(outputFile, JSON.stringify(diagnostics, null, 2));
   const photoOptionsPath = join(dirname(outputFile), 'live-photo-options.json');
   const closeAfterPhotoCheck = modelPhotosOnly && existsSync(photoOptionsPath) && JSON.parse(readFileSync(photoOptionsPath, 'utf8')).closeAfterCheck === true;
