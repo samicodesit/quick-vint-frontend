@@ -1,13 +1,22 @@
 const { test, expect } = require('@playwright/test');
 const { openBatchJourney } = require('./batch-journey');
 
+// Chrome can announce its startup tab after the controller has opened.
+// Only bring new listing tabs forward so the first seller click stays visible.
+function followListingTabs(context) {
+  context.on('page', page => {
+    page.waitForURL('https://www.vinted.com/items/new*', { waitUntil: 'commit', timeout: 10000 })
+      .then(() => page.bringToFront()).catch(() => {});
+  });
+}
+
 test('late native photo previews keep model jobs visible for each batch item', async () => {
   test.setTimeout(90000);
   const ids = ['11111111-2222-4333-8444-555555555555', '22222222-2222-4333-8444-555555555555'];
   const f = await openBatchJourney({
     realVisibility: true, photos: 5, groupSizes: [1, 4], hostImageElementDelay: 4000,
     beforeNavigate: async ({ context }) => {
-      context.on('page', page => page.bringToFront().catch(() => {}));
+      followListingTabs(context);
       await context.route('https://autolister.app/api/listing-model-photos**', route => route.fulfill({
         json: { jobId: new URL(route.request().url()).searchParams.get('id'), status: 'failed', eligible: true, canRetry: true, photos: [] },
       }));
@@ -47,7 +56,7 @@ for (const change of ['photos', 'account']) {
     const f = await openBatchJourney({
       realVisibility: true, photos: 1, hostImageElementDelay: 1500,
       beforeNavigate: async ({ context }) => {
-        context.on('page', page => page.bringToFront().catch(() => {}));
+        followListingTabs(context);
       },
       generate: async ({ route }) => {
         await gate;
