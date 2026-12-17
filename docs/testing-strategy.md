@@ -20,8 +20,17 @@ to an older worktree even when its files exist:
 AUTOLISTER_API_PATH=/path/to/matching/quick-vint-api npm test
 ```
 
-Use the configured single browser worker for the acceptance gate. Native
-visibility and focus checks need the repository's normal execution conditions.
+Keep one browser worker per display. On Linux with at least eight available
+CPUs, 12 GiB of RAM and `xvfb-run`, the full suite runs four groups on
+separate displays. GitHub uses one runner per group. The release waits for
+all four groups, the unit tests and the build. New specs outside the named
+groups run in `other`.
+
+Use `E2E_SERIAL=1 xvfb-run -a npm test` to compare against one display.
+Explicit Playwright arguments, interactive headed runs and smaller machines
+keep the single-worker path. To stress the original and restarted worker
+recovery cases, run
+`xvfb-run -a npm run test:e2e -- batch-evidence.spec.js --repeat-each=3`.
 
 ## Critical Contracts
 

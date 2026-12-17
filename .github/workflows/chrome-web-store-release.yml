@@ -39,8 +39,15 @@ jobs:
           CHROME_WEB_STORE_SERVICE_ACCOUNT_JSON: ${{ secrets.CHROME_WEB_STORE_SERVICE_ACCOUNT_JSON }}
         run: node scripts/chrome-web-store-release.js --mode status
 
+  checks:
+    if: ${{ inputs.mode != 'status' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   release:
     if: ${{ inputs.mode != 'status' }}
+    needs: checks
     runs-on: ubuntu-latest
 
     env:
@@ -59,24 +66,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Run unit tests
-        run: npm run test:unit
-
-      - name: Run extension E2E tests
-        run: xvfb-run -a npm run test:e2e
-
-      - name: Preserve failed browser diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: extension-browser-failure-${{ github.run_id }}
-          path: test-results/
-          retention-days: 3
-          if-no-files-found: warn
 
       - name: Show release status
         run: npm run release:status

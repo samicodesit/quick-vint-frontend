@@ -10,8 +10,8 @@ async function events(flow) {
   );
   return [...flow.events, ...(saved?.events || []).map((entry) => entry.event)];
 }
-for (let round = 1; round <= 3; round++)
-  test(`photo timeout reports counts and same-batch user recovery, round ${round}`, async () => {
+for (const restart of [false, true])
+  test(`photo timeout reports counts and same-batch user recovery ${restart ? "after worker restart" : "with original worker"}`, async () => {
     test.setTimeout(120000);
     const flow = await openBatchJourney({
       photos: 4,
@@ -58,7 +58,7 @@ for (let round = 1; round <= 3; round++)
       expect(paused.context.durationMs).toBeGreaterThanOrEqual(60000);
       expect(paused.context.durationMs).toBeLessThan(70000);
       expect(flow.cleanup).toHaveLength(0);
-      if (round === 3) await flow.restartWorker();
+      if (restart) await flow.restartWorker();
       await flow.context.addInitScript(() =>
         document.addEventListener(
           "change",

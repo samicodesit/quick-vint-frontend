@@ -6,7 +6,7 @@
   "scripts": {
     "test": "npm run test:unit && npm run test:e2e",
     "test:unit": "node --test test/*.test.js",
-    "test:e2e": "playwright test",
+    "test:e2e": "node scripts/test-browser-gate.js",
     "test:ci": "npm run test:unit && npm run test:e2e && npm run build:prod",
     "test:e2e:install": "playwright install chromium",
     "verify:production": "npm test && npm run build:prod",

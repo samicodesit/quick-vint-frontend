@@ -1,14 +1,22 @@
 name: CI
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
-  verify:
+  browser:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [extension, recovery, batch, other]
 
     steps:
       - name: Checkout repository
@@ -26,11 +34,29 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Run unit tests
-        run: npm run test:unit
-
       - name: Run extension E2E tests
-        run: xvfb-run -a npm run test:e2e
+        run: xvfb-run -a npm run test:e2e -- --config=playwright.gate.config.js --project=${{ matrix.group }}
+
+      - name: Preserve failed browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-browser-failure-${{ github.run_id }}-${{ matrix.group }}
+          path: test-results/
+          retention-days: 3
+          if-no-files-found: warn
+
+  verify:
+    needs: browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: "npm"
+      - run: npm ci
+      - run: npm run test:unit
 
       - name: Build production extension
         run: npm run build:prod
