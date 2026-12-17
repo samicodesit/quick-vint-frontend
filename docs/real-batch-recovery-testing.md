@@ -112,3 +112,12 @@ two listing credits, adds both model photos through the existing controls,
 and checks the original order, distinct native uploads and HTTP responses.
 It does not save or publish. Use the local batch-photo-receipts tests for
 failure cases, permanent local previews and overlapping model work.
+
+For three real credits, also set `AUTOLISTER_THREE_EDITS=1`. Supply approved
+QA JPEGs numbered 01 through 09 and 13 through 15. Use 01 to 04 for the
+control, 05 to 08 for the corrected group, 09 for a deliberately misplaced
+photo to discard and 13 to 15 for the last item. The runner ungroups and
+corrects the second item, clears and reselects the third, and checks for
+zero native photo uploads before Generate. Review the printed descriptions
+and the three final grid screenshots in the fixture directory for item
+identity, front and back views, and exclusion of the discarded photo.
