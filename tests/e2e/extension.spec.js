@@ -4003,6 +4003,7 @@ test.describe("AutoLister extension smoke flows", () => {
         "lib/user-model-client.js",
         "lib/listing-model-photos.js",
         "lib/listing-photo-client.js",
+        "lib/listing-photo-actions.js",
         "lib/batch-photo-confirmation.js",
         "lib/listing-tools-copy.js",
         "lib/listing-tools-icons.js",

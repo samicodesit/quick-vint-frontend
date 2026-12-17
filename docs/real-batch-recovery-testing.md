@@ -35,6 +35,20 @@ files by object identity and validates distinct server receipts. It checks
 the rendered URLs separately. Server acceptance alone cannot establish
 that a form with persistent previews still contains the photos.
 
+### Photo action tracking
+
+For an authorized native edit check on Vinted.nl, set both
+`AUTOLISTER_NATIVE_UPLOAD_ONLY=1` and `AUTOLISTER_PHOTO_ACTIONS=1` for the
+launcher process. This uses two QA photos. The check opens and cancels the
+editor, rotates and crops a photo, verifies a real reorder, removes a photo
+and selects a file again. It never saves or publishes a listing.
+
+Adding `AUTOLISTER_PHOTO_ACTIONS_BATCH=1` runs the same check in a real
+one-item batch and spends one test credit. The test verifies batch and item
+attribution. It captures the new action events at the network boundary and
+acknowledges them locally. Production receipt of these actions requires
+separate verification after the server and extension releases.
+
 The run consumes two test-account credits. Production pins this dedicated test
 account to `gpt-5.4-mini`; normal customer generations keep the production model.
 

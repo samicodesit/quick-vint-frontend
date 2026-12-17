@@ -202,7 +202,10 @@ async function openBatchJourney(options = {}) {
             };
             if (index !== ${Number(options.omitPhoto ?? -1)}) xhr.send(body);
           } else fetch('/api/v2/photos?qaIndex=' + photoKey, { method: 'POST', body }).then(async response => {
-            if (response.ok) image.src = (await response.json()).url;
+            if (response.ok) {
+              const result = await response.json();
+              if (!${Boolean(options.keepLocalPreview)}) image.src = result.url;
+            }
             else if (!document.querySelector('[data-native-fixture-error]')) {
               const error = document.createElement('div'); error.dataset.nativeFixtureError = 'true';
               error.setAttribute('aria-invalid', 'true'); error.textContent = 'Controlled native photo rejection';

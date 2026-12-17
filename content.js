@@ -4086,6 +4086,20 @@
   }
 
   let listingPhotoController = null;
+  const photoActionObserver = globalThis.AutoListerPhotoActions?.observe({
+    selectors: SELECTORS,
+    current: () => isAuthenticated && batchAuthUserId && isListingEditorPage() &&
+      !listingPhotoController?.mutating ? { owner: batchAuthUserId } : null,
+    emit(target, owner, photoCount) {
+      const task = batchItemTask?.ownerId === owner && location.pathname === "/items/new" ? batchItemTask : null;
+      if (task?.running) task.photoSignals?.add(target);
+      trackGrowthEvent("listing_photo_action", {
+        target, photoCount,
+        phase: !task ? "listing_editor" : task.running ? "batch_running" : task.completed ? "batch_review" : "batch_interrupted",
+        ...(task && { batchId: task.batchId, itemIndex: task.itemIndex, generationAttemptId: task.generationAttemptId }),
+      }, owner);
+    },
+  });
   let listingModelEnabled;
   window.addEventListener('autolister-model-state',event=>{
     if(event.detail?.owner!==batchAuthUserId)return;
@@ -4354,6 +4368,9 @@
           node.matches?.(SELECTORS.mediaPhotoBox),
       );
       if (!removedPhotoBox) return null;
+      // Moving a photo can emit separate remove and insert mutations.
+      // A box still in this grid was never deleted.
+      if (mutation.target.contains(removedPhotoBox)) return null;
 
       let index = 0;
       let sibling = mutation.previousSibling;
@@ -4423,6 +4440,7 @@
         mutation.addedNodes.forEach((node) => {
           bindFileInputsIn(node);
           bindMediaGridsIn(node);
+          photoActionObserver?.added(node);
         });
       });
     });
@@ -18960,13 +18978,40 @@
     });
   }
 
-  function batchPhotoEvidence(targetCount, photoEvidenceSince) {
+  // Only attach a small set of signals to a failed photo check. A grid click
+  // alone is not evidence that the seller changed a photo.
+  function observeBatchPhotoInput(task) {
+    const controller = new AbortController();
+    const signals = new Set();
+    const record = event => {
+      if (!event.isTrusted || !(event.target instanceof Element)) return;
+      if (event.type === "change" && event.target.matches(SELECTORS.fileInput) && event.target.files?.length) {
+        signals.add("file_selected");
+      } else if (event.target.closest(SELECTORS.mediaGrid)) {
+        if (event.type === "click" && event.target.closest("button,[role=button]")) signals.add("grid_button");
+        if (event.type === "drop" || event.type === "dragstart") signals.add("grid_drag");
+      }
+    };
+    for (const type of ["change", "click", "drop", "dragstart"]) {
+      document.addEventListener(type, record, { capture: true, signal: controller.signal });
+    }
+    task.photoSignals = signals;
+    return () => controller.abort();
+  }
+
+  function batchPhotoEvidence(targetCount, photoEvidenceSince, task) {
     try {
       const grid = document.querySelector(SELECTORS.mediaGrid);
       const images = Array.from(grid?.querySelectorAll(SELECTORS.mediaImage) || []);
       const { confirmed, count, ...counts } = AutoListerFlowEvidence.photoState(images, targetCount);
       const detail = AutoListerFlowEvidence.photoFailureEvidence(images, photoEvidenceSince);
-      return { ...counts, ...detail, expectedPhotoCount: targetCount, confirmedPhotoCount: count,
+      const observation = task ? {
+        uploadedCount: task.receipts?.count ?? undefined,
+        resultStatus: task.photoRevision !== originalPhotoRevision ? "host_input_changed" :
+          task.receipts?.stage || "host_observer_unavailable",
+        editSnapshotReason: Array.from(task.photoSignals || []).join(",") || "no_photo_input_observed",
+      } : {};
+      return { ...counts, ...detail, ...observation, expectedPhotoCount: targetCount, confirmedPhotoCount: count,
         documentVisible: document.visibilityState === "visible", navigatorOnline: navigator.onLine, photoGridPresent: Boolean(grid) };
     } catch { return {}; }
   }
@@ -18981,7 +19026,7 @@
     const failure = (message, code) => {
       const error = new Error(message);
       try {
-        error.batchEvidence = { ...batchPhotoEvidence(targetCount, photoEvidenceSince),
+        error.batchEvidence = { ...batchPhotoEvidence(targetCount, photoEvidenceSince, task),
           errorCode: code, phase: "host_photo_confirmation", durationMs: Math.max(0, Date.now() - startedAt),
         };
       } catch { /* Observation cannot change this error or its timing. */ }
@@ -19017,7 +19062,7 @@
               batchPhotoAliases = aliases;
               return resolve();
             }
-          } catch { /* A revoked preview or unavailable observer cannot prove acceptance. */ }
+          } catch { /* Unknown preview identity. Keep checking for hosted images. */ }
           finally { clearTimeout(timer); }
         }
         if (Date.now() - startedAt >= timeoutMs) {
@@ -19691,7 +19736,8 @@
       return batchItemTask.promise;
     }
     if (batchItemTask?.running) return Promise.reject(new Error("Another batch item is still running in this tab."));
-    const task = { batchId: message.batchId, itemIndex: message.itemIndex, ownerId, controller: new AbortController(), running: true };
+    const task = { batchId: message.batchId, itemIndex: message.itemIndex, generationAttemptId: message.generationAttemptId,
+      ownerId, controller: new AbortController(), running: true };
     batchItemTask = task;
     task.promise = executeBatchItem(message, task).finally(() => { task.running = false; });
     return task.promise;
@@ -19793,6 +19839,7 @@
 
       showBatchTabStatus(`${listingPrefix}: ${polish ? "dodawanie zdjęć…" : "adding photos..."}`);
       observePhase("photo_injection");
+      task.stopPhotoInput = observeBatchPhotoInput(task);
       let photoEvidenceSince = null;
       try { photoEvidenceSince = performance.now(); } catch { /* Optional observation only. */ }
       if (
@@ -19810,7 +19857,7 @@
       checkActive();
       if (batchPhotoFormError(document.querySelector(SELECTORS.mediaGrid)) || task.receipts?.rejected) {
         const error = new Error("Vinted could not upload these photos. Your photos are saved.");
-        error.batchEvidence = { ...batchPhotoEvidence(filesToInject.length, photoEvidenceSince),
+        error.batchEvidence = { ...batchPhotoEvidence(filesToInject.length, photoEvidenceSince, task),
           phase: "host_photo_confirmation", errorCode: "HOST_PHOTO_FORM_ERROR" };
         throw error;
       }
@@ -19832,6 +19879,7 @@
       showBatchTabStatus(`${listingPrefix}: ${polish ? "potwierdzanie zdjęć na Vinted…" : "confirming photos with Vinted..."}`);
       observePhase("host_photo_confirmation");
       await waitForHostUploadedPhotos(initialPhotoCount + filesToInject.length, undefined, task.controller.signal, photoEvidenceSince, task);
+      task.stopPhotoInput();
       task.receipts?.close();
       task.receipts = null;
       checkActive();
@@ -19909,6 +19957,7 @@
       };
       if (task.modelWork && listingPhotoController?.pending) task.modelWork.then(showReady, () => {});
       else showReady();
+      task.completed = true;
       return { ok: true, offers: generatedListing?.offers || [] };
     } catch (err) {
       try {
@@ -19922,6 +19971,7 @@
       }
       throw err;
     } finally {
+      task.stopPhotoInput?.();
       task.receipts?.close();
       batchFieldLocks.forEach(({ field, readOnly, busy }) => {
         field.readOnly = readOnly;

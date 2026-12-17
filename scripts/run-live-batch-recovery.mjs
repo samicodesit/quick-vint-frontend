@@ -371,7 +371,144 @@ async function closeOtherVintedCreatePages(keep) {
 
 try {
   await closeOtherVintedCreatePages(null);
-  if (uploadOnly) {
+  if (uploadOnly && process.env.AUTOLISTER_PHOTO_ACTIONS === "1") {
+
+    const actions = diagnostics.photoActions = [];
+    // Only the unreleased analytics event is acknowledged locally. Ordinary
+    // events in the same envelope still go to the deployed endpoint.
+    await context.route("https://autolister.app/api/events/track", async route => {
+      const body = route.request().postDataJSON();
+      const tracked = body.events?.filter(e => e.event === "listing_photo_action") || [];
+      if (!tracked.length) return route.continue();
+      for (const {context: c} of tracked) {
+        actions.push({ target:c.target, phase:c.phase, count:c.photoCount, batch:!!c.batchId, item:c.itemIndex });
+      }
+      const rest = body.events.filter(e => !tracked.includes(e));
+      const result = rest.length ? await route.fetch({ postData: { ...body, events: rest } }) : null;
+      const response = result ? await result.json() : {};
+      await route.fulfill({ json: { ...response, acknowledgedIds: [
+        ...(response.acknowledgedIds || []), ...tracked.map(e => e.id),
+      ] } });
+    });
+    const source = await openRealCreatePage();
+    const batch = process.env.AUTOLISTER_PHOTO_ACTIONS_BATCH === "1";
+    let page = source;
+    if (batch) {
+      await source.locator("#quickvint-phone-btn").click();
+      await source.locator(".quickvint-upload-choice-multiple").click();
+      const modal = source.locator("#quickvint-batch-modal");
+      await modal.locator(".batch-computer-files-input").setInputFiles([imageOne, imageTwo]);
+      await modal.locator(".batch-photo").nth(1).waitFor({timeout:30000});
+      await modal.locator(".batch-photo").first().click();
+      await modal.locator(".batch-photo").nth(1).click();
+      await modal.locator(".batch-mark-group").click();
+      const next = context.waitForEvent("page", {timeout:30000});
+      await modal.locator(".batch-start").click();
+      page = await next;
+      await page.waitForURL(createUrl+"*",{timeout:30000});
+    }
+    const grid = page.locator('[data-testid="media-upload-grid"],[data-testid="media-select-grid"]').first();
+    const input = page.locator('input[data-testid="add-photos-input"]').first();
+    const photos = grid.locator('[data-testid^="image-wrapper-"] img');
+    const edit = grid.getByTestId("media-select-grid-edit-button-0");
+    const editor = page.getByTestId("photo-edit-modal");
+    const cta = editor.getByTestId("photo-edit-modal-cta");
+    const ready = async count => {
+      await page.waitForFunction(count => {
+        const imgs = [...document.querySelectorAll('[data-testid^="image-wrapper-"] img')];
+        return imgs.length === count && imgs.every(img => img.complete && img.naturalWidth && img.src.startsWith("https:"));
+      }, count, {timeout:30000});
+    };
+    const openEditor = async () => {
+      await photos.first().hover();
+      await edit.click();
+      await editor.getByTestId("photo-edit-modal-image").waitFor();
+    };
+    if (!batch) await input.setInputFiles([imageOne, imageTwo]);
+    await ready(2);
+    await openEditor();
+    await editor.getByTestId("photo-edit-modal-cancel").click();
+    if (batch) {
+      await source.locator(".batch-dismiss").waitFor({timeout:105000});
+      await page.bringToFront();
+    }
+    await openEditor();
+    const before = await photos.first().getAttribute("src");
+    await editor.getByTestId("photo-edit-modal-rotate-tab").click();
+    await page.waitForTimeout(600);
+    await cta.click();
+    await page.waitForTimeout(700);
+    await cta.click();
+    await editor.waitFor({state:"hidden",timeout:10000});
+    await page.waitForTimeout(2200);
+    await ready(2);
+    if (before === await photos.first().getAttribute("src")) throw new Error("Rotate did not change the first photo");
+    await openEditor();
+    await editor.getByTestId("photo-edit-modal-crop-tab").click();
+    const handle = editor.locator(".ReactCrop__drag-handle.ord-se");
+    await handle.waitFor({timeout:4000});
+    const box = await handle.boundingBox();
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await page.mouse.down();
+    await page.mouse.move(box.x-40,box.y-50,{steps:10});
+    await page.mouse.up();
+    const preCrop = await photos.first().getAttribute("src");
+    await cta.click();
+    await page.waitForTimeout(700);
+    if (await editor.isVisible()) await cta.click();
+    await editor.waitFor({state:"hidden",timeout:10000});
+    await page.waitForTimeout(2300);
+    await ready(2);
+    if (preCrop === await photos.first().getAttribute("src")) throw new Error("Crop did not change the first photo");
+    const preOrder = await photos.first().getAttribute("src");
+    const warning = page.getByTestId("main-photo-unclear-dialog--overlay");
+    const dismissWarning = async () => {
+      if (!await warning.isVisible()) return;
+      diagnostics.nativePhotoWarning = true;
+      await page.keyboard.press("Escape");
+      await warning.waitFor({state:"hidden",timeout:3500});
+    };
+    await dismissWarning();
+    const sortable = grid.locator('[aria-roledescription="sortable"]').nth(1);
+    await sortable.scrollIntoViewIfNeeded();
+    if (preOrder === await photos.first().getAttribute("src")) {
+      const first = await sortable.boundingBox(), second = await grid.locator('[aria-roledescription="sortable"]').first().boundingBox();
+      const x=first.x+first.width/2, y=first.y+first.height/2;
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.waitForTimeout(200);
+      for (const fraction of [.15,.5,1]) {
+        await page.mouse.move(x+(second.x-first.x)*fraction, y+(second.y-first.y)*fraction, { steps: 6 });
+        await page.waitForTimeout(140);
+      }
+      await page.waitForTimeout(250);
+      await page.mouse.up();
+      await page.waitForTimeout(700);
+    }
+    await dismissWarning();
+    if (preOrder !== await photos.nth(1).getAttribute("src")) throw new Error("Photo order unchanged");
+    await photos.first().hover();
+    await grid.getByTestId("media-select-grid-delete-button-0").click();
+    await ready(1);
+    await page.waitForTimeout(500);
+    await dismissWarning();
+    await input.setInputFiles([imageOne]);
+    await ready(2);
+    await page.waitForTimeout(1200);
+    await (await getCurrentWorker()).evaluate(() => AutoListerBackgroundTelemetry.flush());
+    const expected = [
+      ...batch ? [] : ["file_selected"], "editor_open_clicked", "cancel_clicked",
+      "editor_open_clicked", "rotate_clicked", "rotate_apply_clicked", "done_clicked",
+      "photo_source_changed_after_edit", "editor_open_clicked", "crop_opened", "crop_apply_clicked",
+      "done_clicked", "photo_source_changed_after_edit", "reordered", "remove_clicked", "removed", "file_selected_after_removal",
+    ];
+    const observed = actions.map(e => e.target).filter(t => t !== "host_main_photo_warning");
+    console.log("PHOTO ACTIONS", observed.join(","));
+    if (JSON.stringify(observed) !== JSON.stringify(expected) ||
+        actions.some(e => e.batch !== batch || (batch && e.item !== 1)) ||
+        (diagnostics.nativePhotoWarning && !actions.some(e => e.target === "host_main_photo_warning")))
+      throw new Error("Unexpected native photo action sequence or batch attribution");
+  } else if (uploadOnly) {
     const page = await openRealCreatePage();
     // Test only. Check whether Vinted preserves the injected File objects through multipart upload.
     function observeTestFiles(uploadProof) {
