@@ -18952,11 +18952,14 @@
     }
   }
 
-  function waitForUploadedPhotoCount(targetCount, timeoutMs = BATCH_UPLOAD_WAIT_TIMEOUT_MS, signal = null) {
+  function waitForUploadedPhotoCount(targetCount, timeoutMs = BATCH_UPLOAD_WAIT_TIMEOUT_MS, signal = null, receipts = null) {
     return new Promise((resolve, reject) => {
       const startedAt = Date.now();
       const timer = setInterval(() => {
         if (signal?.aborted) { clearInterval(timer); reject(new Error("Batch stopped. Your photos are saved.")); return; }
+        // The grid may empty on a rate limit. Let the caller handle a definite
+        // rejection immediately, before it spends a generation on this item.
+        if (receipts?.rejected) { clearInterval(timer); resolve(); return; }
         const uploadedEntries = getUploadedImageEntries();
         const capturedReadyCount = uploadedEntries.filter(
           (entry) => entry.promptSource === "captured_upload_file",
@@ -19004,7 +19007,7 @@
       const grid = document.querySelector(SELECTORS.mediaGrid);
       const images = Array.from(grid?.querySelectorAll(SELECTORS.mediaImage) || []);
       const { confirmed, count, ...counts } = AutoListerFlowEvidence.photoState(images, targetCount);
-      const detail = AutoListerFlowEvidence.photoFailureEvidence(images, photoEvidenceSince);
+      const detail = AutoListerFlowEvidence.photoFailureEvidence(images, photoEvidenceSince, task?.photoTiming);
       const observation = task ? {
         uploadedCount: task.receipts?.count ?? undefined,
         resultStatus: task.photoRevision !== originalPhotoRevision ? "host_input_changed" :
@@ -19842,6 +19845,7 @@
       task.stopPhotoInput = observeBatchPhotoInput(task);
       let photoEvidenceSince = null;
       try { photoEvidenceSince = performance.now(); } catch { /* Optional observation only. */ }
+      task.photoTiming = AutoListerFlowEvidence.watchPhotoRequests?.(photoEvidenceSince);
       if (
         !injectFilesIntoVinted(filesToInject, "phone_upload_batch", {
           batchTask: task,
@@ -19853,7 +19857,7 @@
 
       showBatchTabStatus(`${listingPrefix}: ${polish ? "dodawanie zdjęć…" : "adding photos..."}`);
       observePhase("photo_preview");
-      await waitForUploadedPhotoCount(initialPhotoCount + filesToInject.length, undefined, task.controller.signal);
+      await waitForUploadedPhotoCount(initialPhotoCount + filesToInject.length, undefined, task.controller.signal, task.receipts);
       checkActive();
       if (batchPhotoFormError(document.querySelector(SELECTORS.mediaGrid)) || task.receipts?.rejected) {
         const error = new Error("Vinted could not upload these photos. Your photos are saved.");
@@ -19880,6 +19884,8 @@
       observePhase("host_photo_confirmation");
       await waitForHostUploadedPhotos(initialPhotoCount + filesToInject.length, undefined, task.controller.signal, photoEvidenceSince, task);
       task.stopPhotoInput();
+      task.photoTiming?.close();
+      task.photoTiming = null;
       task.receipts?.close();
       task.receipts = null;
       checkActive();
@@ -19972,6 +19978,7 @@
       throw err;
     } finally {
       task.stopPhotoInput?.();
+      task.photoTiming?.close();
       task.receipts?.close();
       batchFieldLocks.forEach(({ field, readOnly, busy }) => {
         field.readOnly = readOnly;

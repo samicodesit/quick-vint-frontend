@@ -121,3 +121,24 @@ corrects the second item, clears and reselects the third, and checks for
 zero native photo uploads before Generate. Review the printed descriptions
 and the three final grid screenshots in the fixture directory for item
 identity, front and back views, and exclusion of the discarded photo.
+
+### Three items from the phone uploader
+
+Set `AUTOLISTER_PHONE_BATCH_17=1` instead of the edits option and supply
+51 approved QA JPEGs named `01.jpg` through `51.jpg`. Group them by item in
+order. Use the same seller launcher with a signed-in market (`nl`, `pl`, or
+`uk`). The phone browser opens the production QR destination in a separate
+Chrome session with Pixel 7 emulation. This exercises the live mobile page
+and transfer. It does not check a physical device or its camera.
+
+The test spends three generation credits. It requires three sets of 17
+distinct accepted photo IDs, text, two model previews per item, and 19
+accepted photos per final grid with the originals still in order.
+Inspect the three QA grids for the correct item and distinct front and
+back views. Check production batch completion and pause counts separately.
+Never use seller images or submit a listing.
+
+If a live QA batch stops after two items, keep its result. Once the host
+allows uploads again, set `AUTOLISTER_RESUME_PHONE_BATCH` to that exact
+QA batch ID to test the last item through Resume. Record this as recovery
+and report it separately from an uninterrupted full run.

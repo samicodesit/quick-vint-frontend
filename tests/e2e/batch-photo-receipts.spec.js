@@ -15,6 +15,36 @@ async function releaseLoadedPreviews({ context }) {
   });
 }
 
+test("three groups of 17 retain upload receipts when multipart recreates each File", async () => {
+  test.setTimeout(80000);
+  const f = await openBatchJourney({
+    ...xhr, photos: 51, explicitFilename: true, groupSizes: [17,17,17],
+    beforeNavigate: releaseLoadedPreviews,
+  });
+  try {
+    await f.start();
+    await expect.poll(() => f.cleanup.length, { timeout: 30000 }).toBe(1);
+    expect(f.commits.size).toBe(3);
+    expect(f.hostPhotoRequests).toHaveLength(51);
+    expect(f.events.filter(e => e.event === "batch_paused")).toEqual([]);
+    expect(f.unexpected).toEqual([]);
+  } finally { await f.close(); }
+});
+
+test("serialized fetch requests and revoked cloned previews keep their item association", async () => {
+  const f = await openBatchJourney({
+    ...xhr, photos: 5, nativeXhr: false, explicitFilename: true, requestBody: true,
+    wrappedPreview: true, beforeNavigate: releaseLoadedPreviews,
+  });
+  try {
+    await f.start();
+    await expect.poll(() => f.cleanup.length, { timeout: 15000 }).toBe(1);
+    expect(f.commits.size).toBe(1);
+    expect(f.hostPhotoRequests).toHaveLength(5);
+    expect(f.unexpected).toEqual([]);
+  } finally { await f.close(); }
+});
+
 for (const nativeXhr of [true, false]) {
   test(`accepted files survive released previews with ${nativeXhr ? "XHR" : "fetch"} and a full batch`, async () => {
     const f = await openBatchJourney({

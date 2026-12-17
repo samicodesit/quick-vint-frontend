@@ -7,6 +7,42 @@ const receipt = id => ({ id, code: 0, url: "https://images1.vinted.net/t/" + id 
 const a = {}, b = {};
 const begin = (proof, file) => proof.begin("POST", endpoint, [file]);
 
+const file = bytes => new File([bytes], "same.jpg", { type: "image/jpeg" });
+test("wrapped files match by content even with equal sizes, repeated names and reversed completion", async () => {
+  const p = uploadProof([file("ab"), file("cd")], "https://www.vinted.co.uk");
+  const send = value => p.begin("POST", "https://core.vinted.co.uk/api/v2/photos", [value]);
+  const first = send(file("ab"));
+  const second = send(file("cd"));
+  await second(200, receipt(2));
+  assert.equal(p.accepted(), false);
+  await first(200, receipt(1));
+  assert.deepEqual(p.images(), [receipt(1).url, receipt(2).url]);
+});
+
+test("same-size substitution, ambiguous copies, and two receipts for one file cannot fill other slots", async () => {
+  for (const [originals, values] of [
+    [["ab"], ["ac"]], [["ab", "ab"], ["ab", "ab"]], [["ab","cd"], ["ab","ab"]],
+  ]) {
+    const p = uploadProof(originals.map(file), origin);
+    for (const [i, value] of values.entries()) await begin(p,file(value))?.(200, receipt(i+1));
+    assert.equal(p.accepted(), false);
+  }
+});
+
+test("a slow match cannot override a newer acceptance, rejection or disposal", async () => {
+  for (const status of [200,403,0]) {
+    const original = file("ab");
+    const p = uploadProof([original], origin);
+    const finish = begin(p, file("ab"));
+    begin(p,original)(status, receipt(2));
+    if (!status) p.invalidate();
+    assert.equal(p.accepted(), false);
+    await finish(200, receipt(1));
+    assert.equal(p.rejected(), status === 403);
+    assert.deepEqual(p.images(), status === 200 ? [receipt(2).url] : null);
+  }
+});
+
 test("out of order acceptance needs a receipt for each selected file", () => {
   const p = uploadProof([a,b], origin);
   const first = begin(p,a);

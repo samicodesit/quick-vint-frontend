@@ -154,7 +154,8 @@ async function openBatchJourney(options = {}) {
   function photoResponse(url) {
     const index = Number(new URL(url).pathname.match(/(?:photo-|qa-)(\d+)/)?.[1] || 0);
     const filePath = options.photoPaths?.[index];
-    return { status: 200, contentType: filePath ? "image/jpeg" : "image/png", body: filePath ? fs.readFileSync(filePath) : png };
+    const bytes = options.explicitFilename ? Buffer.concat([png, Buffer.from([index])]) : png;
+    return { status: 200, contentType: filePath ? "image/jpeg" : "image/png", body: filePath ? fs.readFileSync(filePath) : bytes };
   }
   localPhotoResponse = photoResponse;
   let fixture = fs.readFileSync(path.join(__dirname, "../fixtures/vinted-listing.html"), "utf8")
@@ -184,14 +185,16 @@ async function openBatchJourney(options = {}) {
         const box = document.createElement('div'); box.className = 'photo-box';
         const image = document.createElement('img'); image.className = 'web_ui__Image__content';
         image.alt = 'Uploaded photo ' + (index + 1);
-        image.src = URL.createObjectURL(file);
+        image.src = URL.createObjectURL(${Boolean(options.wrappedPreview)} ? new File([file],file.name) : file);
         if (${Number(options.hostImageElementDelay || 0)}) setTimeout(() => box.append(image), ${Number(options.hostImageElementDelay || 0)});
         else box.append(image);
         document.querySelector('[data-testid="media-upload-grid"]').append(box);
         const photoKey = file.name.endsWith('-primary.jpg') ? 20
           : file.name.endsWith('-secondary.jpg') ? 21 : Number(file.name.split('-').pop().split('.')[0]);
         if (${Boolean(options.hostPhotoHttpStatus)}) {
-          const body = new FormData(); body.append('file', file);
+          const body = new FormData();
+          if (${Boolean(options.explicitFilename)}) body.append('file', file, file.name);
+          else body.append('file', file);
           if (${Boolean(options.nativeXhr)}) {
             const xhr = new XMLHttpRequest();
             xhr.open('POST','/api/v2/photos?qaIndex=' + photoKey);
@@ -201,17 +204,22 @@ async function openBatchJourney(options = {}) {
                 setTimeout(() => { image.src = result.url; }, ${Number(options.hostPhotoDelay || 0)});
             };
             if (index !== ${Number(options.omitPhoto ?? -1)}) xhr.send(body);
-          } else fetch('/api/v2/photos?qaIndex=' + photoKey, { method: 'POST', body }).then(async response => {
-            if (response.ok) {
-              const result = await response.json();
-              if (!${Boolean(options.keepLocalPreview)}) image.src = result.url;
-            }
-            else if (!document.querySelector('[data-native-fixture-error]')) {
-              const error = document.createElement('div'); error.dataset.nativeFixtureError = 'true';
-              error.setAttribute('aria-invalid', 'true'); error.textContent = 'Controlled native photo rejection';
-              document.querySelector('[data-testid="media-upload-grid"]').append(error);
-            }
-          }).catch(() => {});
+          } else {
+            const url = '/api/v2/photos?qaIndex=' + photoKey;
+            const init = { method: 'POST', body };
+            const upload = ${Boolean(options.requestBody)} ? fetch(new Request(url, init)) : fetch(url, init);
+            upload.then(async response => {
+              if (response.ok) {
+                const result = await response.json();
+                if (!${Boolean(options.keepLocalPreview)}) image.src = result.url;
+              }
+              else if (!document.querySelector('[data-native-fixture-error]')) {
+                const error = document.createElement('div'); error.dataset.nativeFixtureError = 'true';
+                error.setAttribute('aria-invalid', 'true'); error.textContent = 'Controlled native photo rejection';
+                document.querySelector('[data-testid="media-upload-grid"]').append(error);
+              }
+            }).catch(() => {});
+          }
         } else setTimeout(() => { image.src = 'https://images1.vinted.net/t/qa-' + photoKey + '.png'; }, ${Number(options.hostPhotoDelay || 0)});
       }
     });

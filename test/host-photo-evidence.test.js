@@ -13,6 +13,29 @@ function load(entries = []) {
 const preview = { currentSrc: 'blob:https://www.vinted.pl/local-private-id', src: 'blob:https://www.vinted.pl/local-private-id', complete: true, naturalWidth: 480 };
 const response = status => ({ name: 'https://www.vinted.pl/api/v2/photos?private=never-capture', startTime: 120, initiatorType: 'fetch', responseStatus: status });
 
+test('busy pages keep scoped photo statuses after the resource buffer rolls over', () => {
+  const root = load(Array.from({ length: 250 }, () => ({ ...response(503), startTime: 20 })));
+  let deliver, closed = false;
+  root.PerformanceObserver = class {
+    constructor(cb) { deliver = items => cb({ getEntries: () => items }); }
+    observe(options) { assert.equal(options.type, 'resource'); }
+    takeRecords() { return [response(403)]; }
+    disconnect() { closed = true; }
+  };
+  const api = root.AutoListerFlowEvidence;
+  const capture = api.watchPhotoRequests(100);
+  deliver([response(200), { ...response(401), startTime: 99 }, { ...response(500), name: 'https://other.invalid/api/v2/photos' }]);
+  deliver(Array.from({ length: 16 }, () => response(200)));
+  const result = api.photoFailureEvidence([preview], 100, capture);
+  capture.close();
+  assert.equal(closed, true);
+  assert.equal(result.nativePhotoTimingTruncated, false);
+  assert.equal(result.nativePhoto2xxCount, 17);
+  assert.equal(result.nativePhotoRequestCount, 18);
+  assert.equal(result.nativePhotoFirstErrorStatus, 403);
+  assert.equal(JSON.stringify(result).includes('private'), false);
+});
+
 test('photo failure evidence distinguishes a held upload from completed responses with retained previews', () => {
   const held = load();
   const completed = load([response(200), response(200), response(200)]);

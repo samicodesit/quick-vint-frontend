@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { uploadProof } from "../lib/batch-photo-observer.js";
-const { chromium } = createRequire(import.meta.url)(process.env.AUTOLISTER_PLAYWRIGHT_MODULE || "@playwright/test");
+const { chromium, devices } = createRequire(import.meta.url)(process.env.AUTOLISTER_PLAYWRIGHT_MODULE || "@playwright/test");
 
 const required = (name) => {
   const value = String(process.env[name] || "").trim();
@@ -24,9 +24,9 @@ const modelPhotosOnly = process.env.AUTOLISTER_REAL_MODEL_PHOTOS_ONLY === "1";
 const uploadOnly = process.env.AUTOLISTER_NATIVE_UPLOAD_ONLY === "1";
 const sellerBatch = process.env.AUTOLISTER_LIVE_SELLER_BATCH;
 const sellerPL = sellerBatch === "pl";
-if (sellerBatch && (!["nl","pl"].includes(sellerBatch) || modelPhotosOnly || uploadOnly))
+if (sellerBatch && (!["nl","pl","uk"].includes(sellerBatch) || modelPhotosOnly || uploadOnly))
   throw new Error("Choose exactly one live test mode");
-const origin = sellerPL ? "https://www.vinted.pl" : "https://www.vinted.nl";
+const origin = sellerBatch === "uk" ? "https://www.vinted.co.uk" : sellerPL ? "https://www.vinted.pl" : "https://www.vinted.nl";
 const createUrl = `${origin}/items/new`;
 // UI-only control of the dedicated login tabs. No cookies or sessions are copied.
 async function serviceLoginUi(fallbackPage) {
@@ -63,7 +63,7 @@ console.log('Launching the dedicated Chrome profile...');
 const context = await chromium.launchPersistentContext(userDataDir, {
   executablePath: browserExecutable,
   headless: false,
-  locale: sellerPL ? "pl-PL" : "nl-NL",
+  locale: sellerBatch === "uk" ? "en-GB" : sellerPL ? "pl-PL" : "nl-NL",
   timezoneId: "Europe/Amsterdam",
   viewport: { width: 1440, height: 1000 },
   timeout: 60000,
@@ -78,7 +78,8 @@ const context = await chromium.launchPersistentContext(userDataDir, {
 console.log('Browser connected. Checking extension worker...');
 if (sellerBatch) {
   const { checkSellerBatch } = await import("./check-seller-batch.mjs");
-  try { await checkSellerBatch(context, createUrl, outputFile, required("AUTOLISTER_SELLER_FIXTURES")); }
+  try { await checkSellerBatch(context, createUrl, outputFile, required("AUTOLISTER_SELLER_FIXTURES"),
+    { chromium, device: devices["Pixel 7"], browserExecutable }); }
   finally { await context.close(); }
   process.exit(0);
 }
