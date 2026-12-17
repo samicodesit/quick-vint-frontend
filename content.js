@@ -15954,6 +15954,21 @@
     }
   }
 
+  function selectVintedFiles(input, files) {
+    const transfer = new DataTransfer();
+    files.forEach(file => transfer.items.add(file));
+    input.files = transfer.files;
+  }
+
+  function notifyVintedSelection(input) {
+    suppressNextFileInputCapture = true;
+    try { input.dispatchEvent(new Event("change", { bubbles: true })); }
+    finally { setTimeout(() => { suppressNextFileInputCapture = false; }, 0); }
+  }
+
+  const BATCH_SELECTION_SIZE = 3;
+  const BATCH_SELECTION_INTERVAL_MS = 1000;
+
   function injectFilesIntoVinted(
     files,
     uploadSource = "autolister_injected_files",
@@ -15968,11 +15983,8 @@
       storageSessionId,
     });
 
-    const dataTransfer = new DataTransfer();
-    files.forEach((file) => dataTransfer.items.add(file));
-
     try {
-      fileInput.files = dataTransfer.files;
+      selectVintedFiles(fileInput, files);
     } catch (error) {
       // No host event was dispatched, so a model-photo retry can safely try again.
       if (uploadSource === 'model_generated') return false;
@@ -15983,12 +15995,48 @@
       try { batchTask.receipts = globalThis.AutoListerBatchPhotos?.watch(fileInput, files); }
       catch { /* The hosted-image check still works without observation. */ }
     }
-    suppressNextFileInputCapture = true;
-    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    setTimeout(() => {
-      suppressNextFileInputCapture = false;
-    }, 0);
+    // Capture the complete item once. Only the change events start native
+    // uploads. Keep the same receipt observer across all selections.
+    if (batchTask && uploadSource === "phone_upload_batch" && files.length > BATCH_SELECTION_SIZE) {
+      selectVintedFiles(fileInput, files.slice(0, BATCH_SELECTION_SIZE));
+    }
+    notifyVintedSelection(fileInput);
     return true;
+  }
+
+  async function addRemainingBatchPhotos(files, task, checkActive) {
+    const deadline = performance.now() + BATCH_UPLOAD_WAIT_TIMEOUT_MS;
+    const signal = task.controller.signal;
+    for (let next = BATCH_SELECTION_SIZE; next < files.length; next += BATCH_SELECTION_SIZE) {
+      const earliest = performance.now() + BATCH_SELECTION_INTERVAL_MS;
+      while (true) {
+        checkActive();
+        const grid = document.querySelector(SELECTORS.mediaGrid);
+        if (task.receipts?.rejected || batchPhotoFormError(grid)) return;
+        if (originalPhotoRevision !== task.photoRevision || !getActiveCapturedPromptUpload()?.currentSetTrusted)
+          throw new Error("Could not add photos to the Vinted listing.");
+        const now = performance.now();
+        const count = grid?.querySelectorAll(SELECTORS.mediaImage).length || 0;
+        if (count > next || now >= deadline) throw new Error("Photos were added, but Vinted did not finish showing them in time.");
+        // Wait for this selection to land before opening the next one.
+        // On hosts without observable POSTs, stay paced using the grid.
+        if (now >= earliest && count === next &&
+            !["host_upload_pending", "host_identifying_file"].includes(task.receipts?.stage)) break;
+        await new Promise(resolve => {
+          const wake = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, Math.max(100, earliest - now));
+          signal.addEventListener("abort", wake, { once: true });
+        });
+      }
+      const input = document.querySelector(SELECTORS.fileInput);
+      if (!input) throw new Error("Could not add photos to the Vinted listing.");
+      selectVintedFiles(input, files.slice(next, next + BATCH_SELECTION_SIZE));
+      notifyVintedSelection(input);
+    }
   }
 
   function updateLastPhoneUploadState(sessionId, data, initialImageCount, validManifest) {
@@ -19857,7 +19905,14 @@
 
       showBatchTabStatus(`${listingPrefix}: ${polish ? "dodawanie zdjęć…" : "adding photos..."}`);
       observePhase("photo_preview");
-      await waitForUploadedPhotoCount(initialPhotoCount + filesToInject.length, undefined, task.controller.signal, task.receipts);
+      try {
+        await addRemainingBatchPhotos(filesToInject, task, checkActive);
+      } catch (error) {
+        error.batchEvidence = batchPhotoEvidence(filesToInject.length, photoEvidenceSince, task);
+        throw error;
+      }
+      if (!task.receipts?.rejected && !batchPhotoFormError(document.querySelector(SELECTORS.mediaGrid)))
+        await waitForUploadedPhotoCount(initialPhotoCount + filesToInject.length, undefined, task.controller.signal, task.receipts);
       checkActive();
       if (batchPhotoFormError(document.querySelector(SELECTORS.mediaGrid)) || task.receipts?.rejected) {
         const error = new Error("Vinted could not upload these photos. Your photos are saved.");

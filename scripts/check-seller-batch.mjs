@@ -88,13 +88,14 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
       const { quickvintBatchRecovery: r } = await chrome.storage.local.get("quickvintBatchRecovery");
       return r && { id:r.batchId, completed:r.completedCount, total:r.groups.length, source:r.inputSource };
     });
-    if (!phone || saved?.id !== resume || saved.source !== 'phone' || saved.completed !== 2 ||
-        saved.total !== 3) throw Error('Expected the dedicated paused phone batch with one item remaining');
+    if (!phone || saved?.id !== resume || saved.source !== 'phone' ||
+        ![0,1,2].includes(saved.completed) || saved.total !== 3)
+      throw Error('Expected the dedicated paused three-item phone batch');
     await modal.locator('.batch-recovery-resume').waitFor({timeout:15000});
     await modal.screenshot({path:join(folder, 'before-resume.png')});
     report.source = 'phone';
     report.resumed = true;
-    report.groups = sizes.slice(2);
+    report.groups = sizes.slice(saved.completed);
     await modal.locator('.batch-recovery-resume').click();
     await modal.locator('.batch-recovery-resume').waitFor({state:'hidden',timeout:15000});
   } else {
@@ -194,6 +195,12 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
   }
   report.elapsedMs = Date.now() - started;
   report.uniquePhotoIds = photoIds.size;
+  if (phone) {
+    report.originalStartSpans = report.groups.map((_, i) => {
+      const starts = report.uploads.slice(i*17, (i+1)*17).map(entry => entry.start);
+      return Math.max(...starts) - Math.min(...starts);
+    });
+  }
   report.ok = report.items.length === report.groups.length && report.items.every((i,n) => i.receipts && i.title && i.description &&
     i.acceptedOriginals === report.groups[n] && i.acceptedTotal === report.groups[n]+2 &&
     i.final === report.groups[n]+2 && i.positions.every((p,j)=>p===j+3)) &&

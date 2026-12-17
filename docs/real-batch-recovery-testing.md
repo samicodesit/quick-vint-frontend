@@ -136,9 +136,12 @@ distinct accepted photo IDs, text, two model previews per item, and 19
 accepted photos per final grid with the originals still in order.
 Inspect the three QA grids for the correct item and distinct front and
 back views. Check production batch completion and pause counts separately.
+Review the upload start times per item. Expect five groups of three and
+a final pair, with about a second or longer between selections. The
+reported spans measure first to last request start on Vinted.
 Never use seller images or submit a listing.
 
-If a live QA batch stops after two items, keep its result. Once the host
+If a live QA batch stops, keep its result. Once the host
 allows uploads again, set `AUTOLISTER_RESUME_PHONE_BATCH` to that exact
-QA batch ID to test the last item through Resume. Record this as recovery
+QA batch ID to test the remaining items through Resume. Record this as recovery
 and report it separately from an uninterrupted full run.
