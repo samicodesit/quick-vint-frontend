@@ -31,7 +31,9 @@ test('late native photo previews keep model jobs visible for each batch item', a
   try {
     await f.restartWorker(); await f.start();
     await expect.poll(() => f.requests.length, { timeout: 40000 }).toBe(2);
-    expect(f.requests.map(r => r.body.modelPhotoSourceKey)).toEqual(['[]', '[]']);
+    expect(f.requests.map(r => JSON.parse(r.body.modelPhotoSourceKey))).toEqual([
+      [0], [1, 2, 3, 4],
+    ].map(indices => indices.map(i => `https://images1.vinted.net/t/qa-${i}.png`)));
     const pages = f.context.pages().filter(p => p !== f.controller && p.url().includes('/items/new'));
     expect(pages).toHaveLength(2);
     for (const [index, page] of pages.entries()) {
@@ -80,8 +82,7 @@ for (const change of ['photos', 'account']) {
       }
       release();
       await expect(work.locator('[data-testid="media-upload-grid"] img')).toHaveCount(change === 'photos' ? 2 : 1);
-      if (change === 'photos') await expect(work.locator('[data-testid="title--input"]')).toHaveValue('Original item');
-      else await expect(work.locator('[data-testid="title--input"]')).toHaveValue('');
+      await expect(work.locator('[data-testid="title--input"]')).toHaveValue('');
       await expect.poll(() => work.evaluate(() => sessionStorage.getItem('autolisterListingModelPhotosV1'))).toBeNull();
       expect(f.requests).toHaveLength(1);
       expect(await work.locator('.mp-preview-image img').count()).toBe(0);

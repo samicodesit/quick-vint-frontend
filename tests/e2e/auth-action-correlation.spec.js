@@ -449,6 +449,16 @@ test("ordinary silent renewal adds no session outcome record", async ({}, testIn
   } finally { await flow.close(); }
 });
 
+// The title is visible while the local draft is still being saved. Wait for
+// the actual terminal auth event before taking a snapshot of the queue.
+async function waitForAuthResult(flow, status) {
+  await expect.poll(async () => {
+    await flow.worker.evaluate(() => AutoListerTelemetry.flush());
+    return unique(flow.events).some(event =>
+      event.event === "auth_action_result" && event.context.resultStatus === status);
+  }).toBe(true);
+}
+
 async function evidence(testInfo, flow, name) {
   await flow.worker.evaluate(() => AutoListerTelemetry.flush());
   const data = { scenario: name, extensionVersion: await flow.worker.evaluate(() => chrome.runtime.getManifest().version),
@@ -615,6 +625,7 @@ test("a real Generate action reports its auth block and same-input recovery with
     flow.reconnect();
     await flow.restartWorker();
     await expect(flow.controller.locator('[data-testid="title--input"]')).toHaveValue("Item 1");
+    await waitForAuthResult(flow, "recovered");
     const recovered = await evidence(testInfo, flow, "action-recovered");
     const recovery = recovered.events.find(event => event.event === "auth_action_result" && event.context.resultStatus === "recovered");
     expect(recovery).toBeTruthy();
@@ -713,6 +724,7 @@ for (const joinUsageRefresh of [false, true]) test(`a failed refresh is not a bl
       await flow.worker.evaluate(() => AutoListerTelemetry.flush());
       return unique(flow.events).some(event => event.event === "token_refresh_failed");
     }).toBe(true);
+    await waitForAuthResult(flow, "succeeded");
     const data = await evidence(testInfo, flow, "retained-access-success");
     const result = data.events.find(event => event.event === "auth_action_result" && event.context.resultStatus === "succeeded");
     expect(result).toBeTruthy();
@@ -783,6 +795,7 @@ test("an auth-blocked uncertain replay records the generation ID from the saved 
     expect(failure.context.parentOperationId).toBe(result.context.operationId);
     flow.reconnect();
     await expect(flow.controller.locator('[data-testid="title--input"]')).not.toHaveValue("");
+    await waitForAuthResult(flow, "recovered");
     const recovered = await evidence(testInfo, flow, "uncertain-replay-recovered");
     const recovery = recovered.events.find(event => event.event === "auth_action_result" && event.context.resultStatus === "recovered");
     expect(recovery.context.operationId).toBe(result.context.operationId);

@@ -41,7 +41,7 @@ for (const freshSetup of [false, true]) test(`delayed completion delivery preser
     }
     await flow.worker.evaluate(() => globalThis.__qaReleaseDone());
     if (freshSetup) await expect(flow.controller.locator("#quickvint-batch-modal")).toHaveClass(/organizing/);
-    else await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    else await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests).toHaveLength(1);
   } finally {
     await flow.worker.evaluate(() => globalThis.__qaReleaseDone?.()).catch(() => {});

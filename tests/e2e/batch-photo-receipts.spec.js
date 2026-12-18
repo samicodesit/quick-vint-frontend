@@ -192,8 +192,9 @@ test("a replacement preview cannot use a different file's receipt", async () => 
     await f.start();
     await expect.poll(() => f.hostPhotoRequests.length).toBe(4);
     const tab = f.context.pages().find(p => p !== f.controller && p.url().includes("/items/new"));
-    await expect(tab.locator('[data-testid="title--input"]')).toHaveValue("Item 1");
-    await tab.waitForTimeout(1700);
+    await expect(f.controller.locator(".batch-recovery-resume")).toBeVisible();
+    await expect(tab.locator('[data-testid="title--input"]')).toHaveValue("");
+    expect(f.commits.size).toBe(1);
     expect(f.cleanup.length).toBe(0);
     expect(await f.worker.evaluate(async () =>
       (await chrome.storage.local.get("quickvintBatchRecovery")).quickvintBatchRecovery.completedCount)).toBe(0);
@@ -230,22 +231,17 @@ for (const [label, extras] of Object.entries({
   "missing request": { omitPhoto: 2 },
   "duplicate receipt": { repeatPhotoId: true },
   "application error": { photoCode: 1 },
+  "rate limit": { hostPhotoHttpStatus: 429 },
   "silent HTTP rejection": { hostPhotoHttpStatus: 403 },
 })) {
   test("retained previews do not authorize cleanup after " + label, async () => {
     const f = await openBatchJourney({ ...xhr, ...extras, photos: 4 });
     try {
       await f.start();
-      await expect.poll(() => f.hostPhotoRequests.length).toBe(extras.omitPhoto === 2 ? 3 : 4);
-      if (extras.photoCode || extras.hostPhotoHttpStatus === 403) {
-        await expect(f.controller.locator(".batch-recovery-resume")).toBeVisible();
-        expect(f.requests).toHaveLength(0);
-      } else {
-        await expect.poll(() => f.requests.length).toBe(1);
-        const work = f.context.pages().find(p => p !== f.controller && p.url().includes("/items/new"));
-        await expect(work.locator('[data-testid="title--input"]')).toHaveValue("Item 1");
-        await work.waitForTimeout(1700);
-      }
+      await expect.poll(() => f.hostPhotoRequests.length).toBe(extras.omitPhoto === 2 || extras.photoCode || extras.hostPhotoHttpStatus ? 3 : 4);
+      await expect(f.controller.locator(".batch-recovery-resume")).toBeVisible({ timeout: 18000 });
+      expect(f.requests).toHaveLength(0);
+      if (extras.hostPhotoHttpStatus === 429) await expect(f.controller.locator(".batch-status")).toContainText("limiting uploads");
       expect(f.cleanup).toHaveLength(0);
       expect(await f.worker.evaluate(async () =>
         (await chrome.storage.local.get("quickvintBatchRecovery")).quickvintBatchRecovery.completedCount)).toBe(0);

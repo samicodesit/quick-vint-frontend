@@ -104,9 +104,9 @@ test("an account switch while host photos are pending cannot falsely complete th
   const flow = await openBatchJourney({ hostPhotoDelay: 3500 });
   try {
     await flow.start();
-    await expect.poll(() => flow.requests.length).toBe(1);
+    await expect.poll(() => flow.context.pages().filter(page => page.url().includes("/items/new")).length).toBe(2);
     const work = flow.context.pages().find(page => page !== flow.controller && page.url().includes("/items/new"));
-    await expect(work.locator('[data-testid="title--input"]')).toHaveValue("Item 1");
+    await expect(work.locator(".photo-box img")).toHaveCount(2);
     await flow.worker.evaluate(async () => {
       const { supabaseSession } = await chrome.storage.local.get("supabaseSession");
       await chrome.storage.local.set({ supabaseSession: { ...supabaseSession, access_token: "different-host-wait-token", user: { id: "different-account", email: "other@example.invalid" } } });
@@ -115,11 +115,12 @@ test("an account switch while host photos are pending cannot falsely complete th
     expect(flow.cleanup).toHaveLength(0);
     const saved = await flow.worker.evaluate(() => chrome.storage.local.get(["quickvintBatchRecovery", "quickvintBatchGenerationRequest"]));
     expect(saved.quickvintBatchRecovery.completedCount).toBe(0);
-    expect(saved.quickvintBatchGenerationRequest.accountId).toBe("test-user");
+    expect(saved.quickvintBatchGenerationRequest).toBeUndefined();
     await flow.controller.waitForTimeout(4000);
+    expect(flow.requests).toHaveLength(0);
     await flow.worker.evaluate(() => AutoListerTelemetry.flush());
     expect(flow.eventRequests.filter(request => request.accountToken === "Bearer different-host-wait-token")
-      .flatMap(request => request.events).some(event => event.context?.operationId === flow.requests[0].body.generationAttemptId)).toBe(false);
+      .flatMap(request => request.events).some(event => event.context?.batchId === saved.quickvintBatchRecovery.batchId)).toBe(false);
   } finally { await flow.close(); }
 });
 

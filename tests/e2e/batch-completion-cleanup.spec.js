@@ -23,7 +23,7 @@ test("slow completion cleanup cannot hold a ready listing or erase a later batch
     await expect.poll(() => firstCleanupSession).toBeTruthy();
     // Generation and host fields are already durably complete. Housekeeping
     // must not keep the seller waiting or block the next explicit Start.
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready", { timeout: 2000 });
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review", { timeout: 2000 });
     expect(flow.cleanup).toHaveLength(0);
     await flow.controller.locator(".batch-dismiss").click();
     await expect(flow.controller.locator("#quickvint-batch-modal")).toHaveCount(0);

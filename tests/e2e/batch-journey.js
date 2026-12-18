@@ -258,7 +258,15 @@ async function openBatchJourney(options = {}) {
   await context.route("https://jqloiovdwjaornnfvmyu.supabase.co/**", async route => {
     const pathname = new URL(route.request().url()).pathname;
     if (pathname === "/auth/v1/user") {
-      const user = await worker.evaluate(async () => (await chrome.storage.local.get("supabaseSession")).supabaseSession?.user);
+      // An in-flight SDK request can outlive the worker deliberately stopped
+      // by the recovery test. Only use the original fixture for its own token.
+      const user = await worker.evaluate(async () =>
+        (await chrome.storage.local.get("supabaseSession")).supabaseSession?.user
+      ).catch(error => {
+        if (!error.message.includes("Service worker restarted") ||
+            route.request().headers().authorization !== `Bearer ${fixtureSession.access_token}`) throw error;
+        return fixtureSession.user;
+      });
       return route.fulfill({ json: user || fixtureSession.user });
     }
     if (pathname === "/rest/v1/profiles") return route.fulfill({ json: {

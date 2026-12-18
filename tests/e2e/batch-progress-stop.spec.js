@@ -28,7 +28,7 @@ test("Stop during progress delivery prevents the pending generation dispatch", a
     expect(saved.completedCount).toBe(0);
     expect(flow.cleanup).toHaveLength(0);
     await flow.controller.locator(".batch-recovery-resume").click();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests).toHaveLength(1);
   } finally {
     await flow.worker.evaluate(() => globalThis.__qaReleaseProgress?.()).catch(() => {});

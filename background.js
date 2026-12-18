@@ -1,5 +1,5 @@
 // --- IMPORTS & INITIALIZATION ---
-importScripts("lib/appearance-toolbar.js", "lib/supabase.js", "lib/telemetry-registry.js", "lib/telemetry-core.js", "lib/telemetry-client.js", "lib/telemetry-background.js", "lib/telemetry-flow.js", "lib/auth-session-observer.js");
+importScripts("lib/draft-cache.js", "lib/appearance-toolbar.js", "lib/supabase.js", "lib/telemetry-registry.js", "lib/telemetry-core.js", "lib/telemetry-client.js", "lib/telemetry-background.js", "lib/telemetry-flow.js", "lib/auth-session-observer.js");
 
 // Observation only: one bounded pending failure, independent of auth decisions.
 const AUTH_SESSION_OBSERVATION_KEY = "autolisterAuthSessionObservation";
@@ -1091,6 +1091,7 @@ async function notifyBatchProgress(job, payload) {
     stopRevision: Number(job.stopRevision || 0), checkpointStatus: job.status,
     discardRequested: job.discardRequested === true,
     inputSource: job.inputSource, reason: job.reason || null, createdAt: job.createdAt,
+    readyItems: readyBatchItems(job), deferredItems: job.deferredItems || [],
     diagnostics: batchEvidenceContext(job), ...payload };
   const [session, records] = await Promise.all([
     getStoredSession(), chrome.storage.local.get([BATCH_RECOVERY_STORAGE_KEY, BATCH_REVIEW_STORAGE_KEY]),
@@ -1248,6 +1249,9 @@ async function writeBatchRecovery(job, updates, options = {}) {
     sessionId: job.sessionId,
     inputSource: job.inputSource || "phone",
     groups: job.groups,
+    capacityEnd: job.capacityEnd ?? job.groups.length,
+    readyItems: readyBatchItems(job),
+    deferredItems: job.deferredItems || [],
     completedCount: Math.max(0, Number(job.completedCount || 0)),
     currentItemIndex: Math.max(0, Number(job.currentItemIndex || 0)),
     currentGenerationAttemptId: job.currentGenerationAttemptId || null,
@@ -1319,6 +1323,8 @@ function publicBatchRecovery(job) {
     sessionId: job.sessionId,
     inputSource: job.inputSource,
     groups: job.groups,
+    readyItems: readyBatchItems(job),
+    deferredItems: job.deferredItems || [],
     completedCount: Math.max(0, Number(job.completedCount || 0)),
     total: job.groups.length,
     status: job.status,
@@ -1414,10 +1420,15 @@ async function cleanupBatchUploadSession(job, reason = "completed") {
   }
 }
 
+// Older saved batches always completed in order.
+function readyBatchItems(job) {
+  return job.readyItems || Array.from({ length: job.completedCount || 0 }, (_, i) => i + 1);
+}
+
 async function runBatchGenerationJob(job) {
   const { groups } = job;
-  let activeItemIndex = Math.max(0, Number(job.completedCount || 0));
-  let lastWorkTabId = null;
+  let activeItemIndex = job.currentItemIndex || 0;
+  let photoFailure;
   const offersByCampaign = new Map();
 
   await notifyBatchProgress(job, {
@@ -1429,7 +1440,11 @@ async function runBatchGenerationJob(job) {
   });
 
   try {
-    for (let index = activeItemIndex; index < groups.length; index += 1) {
+    for (let index = 0; index < groups.length; index += 1) {
+      if (readyBatchItems(job).includes(index + 1) || job.deferredItems?.includes(index + 1)) continue;
+      if (job.completedCount >= job.capacityEnd) {
+        throw new Error("No drafts left. Add credits to resume the remaining items.");
+      }
       activeItemIndex = index + 1;
       if (job.stopRequested || (await getStoredSession())?.user?.id !== job.ownerId) {
         throw new Error(job.stopRequested ? "Batch stopped. Your photos are saved." : "Sign in with the account that started this batch before continuing.");
@@ -1482,12 +1497,20 @@ async function runBatchGenerationJob(job) {
       if (job.stopRequested) throw new Error("Batch stopped. Your photos are saved.");
       const result = await sendTabMessage(workTab.id, {
         type: "RUN_BATCH_ITEM",
+        finalItem: job.completedCount + 1 === groups.length,
         ownerId: job.ownerId,
         batchId: job.batchId,
         itemIndex: index + 1,
         totalItems: groups.length,
         generationAttemptId: job.currentGenerationAttemptId || null,
         files: groups[index],
+      }).catch(async error => {
+        // The work tab can disappear after its durable acknowledgement.
+        await batchCheckpointQueue;
+        const saved = await getStoredBatchRecovery();
+        if (saved?.batchId === job.batchId && saved.ownerId === job.ownerId &&
+            saved.lastCompletedWorkTabId === workTab.id && readyBatchItems(saved).includes(index + 1)) return { ok: true };
+        throw error;
       });
 
       if (!result?.ok) {
@@ -1495,6 +1518,21 @@ async function runBatchGenerationJob(job) {
           result?.error || `Listing ${index + 1} could not be generated.`,
         );
         try { error.batchEvidence = globalThis.AutoListerTelemetry?.sanitize?.(result?.diagnostics || {}); } catch { /* Diagnostic only. */ }
+        // Only move past an isolated upload failure. A saved request must
+        // stay pinned until this exact item has reconciled with the API.
+        if (!job.stopRequested && result.photoFailure && !result.uploadBlocked &&
+            !(await chrome.storage.local.get(BATCH_GENERATION_REQUEST_KEY))[BATCH_GENERATION_REQUEST_KEY]) {
+          photoFailure = error;
+          await persistBatchRecovery(job, {
+            deferredItems: [...(job.deferredItems || []), activeItemIndex],
+            hadIssues: true, currentWorkTabId: null, diagnostics: { ...job.diagnostics, ...error.batchEvidence },
+          });
+          void globalThis.AutoListerTelemetry?.track("batch_worker_progress", {
+            ...error.batchEvidence, batchId: job.batchId, phase: "photo_deferred", itemIndex: activeItemIndex,
+            completedCount: job.completedCount, total: groups.length,
+          }, "extension_background", false, job.ownerId);
+          continue;
+        }
         throw error;
       }
       const checkpoint = await markBatchItemComplete({
@@ -1503,7 +1541,7 @@ async function runBatchGenerationJob(job) {
         workTabId: workTab.id,
       });
       if (!checkpoint?.ok) throw new Error(checkpoint?.error || "Could not save this listing's completion. Your source photos are still saved.");
-      lastWorkTabId = workTab.id;
+
 
       if (Array.isArray(result.offers)) {
         result.offers.forEach((offer) => {
@@ -1520,7 +1558,7 @@ async function runBatchGenerationJob(job) {
         itemIndex: index + 1,
       });
 
-      if (index < groups.length - 1) {
+      if (job.completedCount + (job.deferredItems?.length || 0) < groups.length && job.completedCount < job.capacityEnd) {
         await notifyBatchProgress(job, {
           status: "waiting",
           current: index + 1,
@@ -1530,6 +1568,10 @@ async function runBatchGenerationJob(job) {
         });
         await sleep(BATCH_ITEM_REVIEW_SETTLE_MS);
       }
+    }
+
+    if (job.completedCount !== groups.length) {
+      throw photoFailure || new Error("Vinted hasn't confirmed all photos. Resume to retry the remaining items.");
     }
 
     // The last item checkpoints its count and terminal status atomically before
@@ -1542,15 +1584,6 @@ async function runBatchGenerationJob(job) {
       total: groups.length,
       offers: Array.from(offersByCampaign.values()),
     });
-    if (lastWorkTabId && job.hadIssues !== true) {
-      sendTabMessage(job.sourceTabId, {
-        type: "SHOW_BATCH_REVIEW_PROMPT",
-        total: groups.length,
-        deferUntilBatchDismissed: true,
-      }).catch((error) =>
-        console.debug("Batch review prompt unavailable:", error),
-      );
-    }
     // Listing completion is already durable. Housekeeping cannot hold the
     // ready UI or the next explicit Start. Conditional cleanup below cannot
     // remove a newer batch or its exact request.
@@ -1565,6 +1598,7 @@ async function runBatchGenerationJob(job) {
   } catch (err) {
     if (err.code === "BATCH_STATE_CHANGED") return;
     if (!job.stopRequested) console.error("[Background] Batch generation failed:", err);
+    if (job.stopRequested && job.status === "paused") return;
     const paused = await persistBatchRecovery(job, {
       diagnostics: { ...job.diagnostics, ...err.batchEvidence },
       status: "paused",
@@ -1630,6 +1664,7 @@ async function startBatchGeneration(message, sender) {
   let groups = Array.isArray(message.groups)
     ? message.groups.filter((group) => Array.isArray(group) && group.length > 0)
     : [];
+  if (groups.some(group => group.length > 20)) return { ok: false, error: "Choose up to 20 photos per item." };
   if (!groups.length) {
     return { ok: false, error: "No grouped photos were provided." };
   }
@@ -1652,9 +1687,6 @@ async function startBatchGeneration(message, sender) {
   }
 
   const requestedCount = groups.length;
-  if (available < requestedCount) {
-    groups = groups.slice(0, available);
-  }
 
   if (activeTabJob) {
     return {
@@ -1680,6 +1712,7 @@ async function startBatchGeneration(message, sender) {
       sessionId: message.sessionId,
       inputSource: message.inputSource === "computer" ? "computer" : "phone",
       groups,
+      capacityEnd: Math.min(available, requestedCount),
       completedCount: 0,
       currentItemIndex: 0,
       currentWorkTabId: null,
@@ -1704,8 +1737,8 @@ async function startBatchGeneration(message, sender) {
       batchId: job.batchId,
       inputSource: job.inputSource,
       requestedCount,
-      startedCount: groups.length,
-      limited: groups.length < requestedCount,
+      startedCount: job.capacityEnd,
+      limited: job.capacityEnd < requestedCount,
     };
   });
 }
@@ -1731,13 +1764,12 @@ async function completeBatchItemCheckpoint(message, sender) {
     !job ||
     message?.batchId !== job.batchId ||
     itemIndex < 1 ||
-    itemIndex > job.groups.length ||
-    itemIndex > job.completedCount + 1
+    itemIndex > job.groups.length
   ) {
     return { ok: false, error: "Batch checkpoint is unavailable." };
   }
-  if (itemIndex <= job.completedCount) {
-    if (itemIndex !== job.completedCount || completedWorkTabId !== job.lastCompletedWorkTabId) {
+  if (readyBatchItems(job).includes(itemIndex)) {
+    if (itemIndex !== job.currentItemIndex || completedWorkTabId !== job.lastCompletedWorkTabId) {
       return { ok: false, error: "This listing is no longer the active batch item." };
     }
     await clearBatchGenerationRequest(job).catch(() => false);
@@ -1746,11 +1778,12 @@ async function completeBatchItemCheckpoint(message, sender) {
   if (completedWorkTabId !== job.currentWorkTabId || itemIndex !== job.currentItemIndex) {
     return { ok: false, error: "Only the active listing tab can confirm this batch item." };
   }
-  const completedCount = Math.max(job.completedCount, itemIndex);
+  const readyItems = [...readyBatchItems(job), itemIndex];
+  const completedCount = readyItems.length;
   const isActive = activeTabJob?.kind === "batch" && activeTabJob.batchId === job.batchId;
   const autoContinue = !activeTabJob && job.status === "running" && completedCount < job.groups.length;
   await persistBatchRecovery(job, {
-    completedCount,
+    completedCount, readyItems,
     currentItemIndex: itemIndex,
     currentWorkTabId: null,
     lastCompletedWorkTabId: completedWorkTabId,
@@ -1762,7 +1795,7 @@ async function completeBatchItemCheckpoint(message, sender) {
       : isActive || autoContinue ? null : "service_worker_restarted",
     hadIssues: job.hadIssues === true || !isActive,
   });
-  if (isActive) activeTabJob.completedCount = completedCount;
+  if (isActive) Object.assign(activeTabJob, { completedCount, readyItems, currentWorkTabId: null });
   if (isActive) activeTabJob.lastCompletedWorkTabId = completedWorkTabId;
   if (isActive && completedCount === job.groups.length) {
     activeTabJob.status = "done";
@@ -1806,6 +1839,7 @@ function mutateBatchReviews(operation) {
 
 function publicBatchReview(record) {
   return { ownerId: record.ownerId, batchId: record.batchId, total: record.total, readyCount: record.tabs.filter(Number.isInteger).length,
+    missing: record.missing || [], textReady: record.textReady,
     readyItems: record.tabs.map((tabId, index) => Number.isInteger(tabId) ? index + 1 : null).filter(Boolean),
     following: record.following !== false, pauseReason: record.pauseReason || null };
 }
@@ -1825,6 +1859,7 @@ async function recordBatchWorkStart(job, itemIndex, tabId) {
       batchId: job.batchId, ownerId: job.ownerId, sourceTabId: job.sourceTabId,
       total: job.groups.length, tabs: [], following: true, expiresAt: job.expiresAt,
     };
+    next.textReady = null;
     next.currentWorkTabId = tabId;
     next.currentItemIndex = itemIndex;
     records[job.batchId] = next;
@@ -1870,7 +1905,7 @@ async function recordBatchWorkStart(job, itemIndex, tabId) {
 async function waitForEarlierBatchPhotos(message, sender) {
   const ownerId = (await getStoredSession())?.user?.id;
   const record = await mutateBatchReviews(records => records[message.batchId]);
-  if (!ownerId || !record || record.ownerId !== ownerId || record.total !== message.itemIndex ||
+  if (!ownerId || !record || record.ownerId !== ownerId || record.currentItemIndex !== message.itemIndex ||
       record.currentWorkTabId !== sender?.tab?.id) return;
   await Promise.allSettled(record.tabs.map(async (tabId, index) => {
     if (!Number.isInteger(tabId) || tabId === sender.tab.id) return;
@@ -1897,11 +1932,92 @@ async function recordBatchReviewCompletion(job, itemIndex, tabId) {
     const next = records[job.batchId];
     if (!next || next.ownerId !== job.ownerId) return null;
     next.tabs[itemIndex - 1] = tabId;
-    if (next.currentWorkTabId === tabId) next.currentWorkTabId = null;
+    next.missing = (next.missing || []).filter(index => index !== itemIndex);
+    if (next.currentWorkTabId === tabId) { next.currentWorkTabId = null; next.textReady = null; }
     await chrome.storage.local.set({ [BATCH_REVIEW_STORAGE_KEY]: records });
     return next;
   });
   if (record) await notifyBatchReview(record);
+}
+
+async function draftAction(message, sender) {
+  const owner = (await getStoredSession())?.user?.id;
+  if (!owner || owner !== message.owner || !isBatchCreateTab(sender.tab) ||
+      sender.frameId !== 0 || !sender.url || new URL(sender.url).origin !== new URL(sender.tab.url).origin) return { ok: false };
+  const origin = new URL(sender.url).origin;
+  const batch = message.batchId;
+  const key = [owner, origin, batch || "single", batch ? message.itemIndex : 0];
+  if (batch) {
+    const review = await mutateBatchReviews(records => records[batch]);
+    if (review?.ownerId !== owner || review.currentItemIndex !== message.itemIndex ||
+        review.currentWorkTabId !== sender.tab.id || message.type !== "CACHE_DRAFT") return { ok: false };
+  }
+  if (message.type === "CACHE_DRAFT") {
+    const { files, title, description, jobId } = message;
+    if (!files?.length || files.length > 20 || !files.every(file => /^data:image\/[\w.+-]+;base64,/.test(file.data))) return { ok: false };
+    await draftCache.save(key, { files, title, description, jobId, owner, origin, tabId: sender.tab.id });
+    return { ok: true };
+  }
+  const draft = await draftCache.read(key);
+  if (!draft || (draft.tabId !== sender.tab.id && isBatchCreateTab(await getTabIfPresent(draft.tabId)))) return { ok: false };
+  if (message.type === "FORGET_DRAFT") {
+    await draftCache.discard(owner, origin, "single");
+    return { ok: true };
+  }
+  return { ok: true, draft: message.type === "READ_DRAFT" ? draft : undefined };
+}
+
+async function invalidateReviewTab(tabId) {
+  const changed = await mutateBatchReviews(async records => {
+    const affected = Object.values(records).filter(row => row.tabs.includes(tabId));
+    if (!affected.length) return [];
+    for (const row of affected) {
+      row.missing ||= [];
+      const index = row.tabs.indexOf(tabId) + 1;
+      if (!row.missing.includes(index)) row.missing.push(index);
+    }
+    await chrome.storage.local.set({ [BATCH_REVIEW_STORAGE_KEY]: records });
+    return affected;
+  });
+  for (const record of changed) await notifyBatchReview(record);
+}
+chrome.tabs.onRemoved?.addListener(id => void invalidateReviewTab(id).catch(() => {}));
+chrome.tabs.onUpdated?.addListener((id, change) => {
+  if (change.status === "loading" || change.discarded) void invalidateReviewTab(id).catch(() => {});
+});
+
+const restoringDrafts = new Set();
+async function openReviewDraft(message, sender, targetId, state) {
+  const { batchId, itemIndex } = message;
+  const owner = state.ownerId;
+  const origin = new URL(sender.url).origin;
+  const key = [owner, origin, batchId, itemIndex];
+  const lock = JSON.stringify(key);
+  if (restoringDrafts.has(lock)) return { ok: false, error: "Already restoring this draft." };
+  restoringDrafts.add(lock);
+  try {
+    let tab = await getTabIfPresent(targetId);
+    if (isBatchCreateTab(tab) && new URL(tab.url).origin === origin) {
+      const present = await sendTabMessage(tab.id, { type: "CHECK_DRAFT", batchId, itemIndex, owner }).catch(() => null);
+      if (present?.ok) {
+        await activateTab(tab.id);
+        return { ok: true };
+      }
+      if (!present?.empty) tab = null;
+    } else tab = null;
+    await invalidateReviewTab(targetId);
+    const draft = await draftCache.read(key);
+    if (!draft) return { ok: false, error: "This draft is no longer available on this device." };
+    if (!tab) tab = await createBatchWorkTab({ sourceTabId: sender.tab.id });
+    await waitForBatchTabReady(tab.id);
+    if ((await getStoredSession())?.user?.id !== owner || new URL((await getTabIfPresent(tab.id)).url).origin !== origin)
+      return { ok: false, error: "The account or listing changed." };
+    await activateTab(tab.id);
+    const restored = await sendTabMessage(tab.id, { type: "RESTORE_DRAFT", draft, batchId, itemIndex });
+    if (!restored?.ok) return { ok: false, error: restored?.error || "Could not restore this item." };
+    await recordBatchReviewCompletion({ ownerId: owner, batchId }, itemIndex, tab.id);
+    return { ok: true };
+  } finally { restoringDrafts.delete(lock); }
 }
 
 async function batchReviewAction(message, sender) {
@@ -1921,7 +2037,9 @@ async function batchReviewAction(message, sender) {
       await notifyBatchReview(record);
       if (record.following) targetId = record.currentWorkTabId || record.tabs.filter(Number.isInteger).at(-1) || null;
     } else if (message.type === "FOCUS_BATCH_REVIEW") {
-      targetId = message.target === "controller" ? record.sourceTabId : record.tabs[Number(message.itemIndex) - 1];
+      targetId = message.target === "controller" ? record.sourceTabId
+        : record.textReady && record.textReady === message.itemIndex ? record.currentWorkTabId
+        : record.tabs[Number(message.itemIndex) - 1];
       if (!Number.isInteger(targetId)) return { ok: false, error: "That listing is still being prepared." };
       record.following = false; record.pauseReason = "manual";
       await chrome.storage.local.set({ [BATCH_REVIEW_STORAGE_KEY]: records });
@@ -1930,6 +2048,10 @@ async function batchReviewAction(message, sender) {
     return { ok: true, state: publicBatchReview(record) };
   });
   if (result.ok && Number.isInteger(targetId)) {
+    if (message.type === "FOCUS_BATCH_REVIEW" && message.target !== "controller")
+      return openReviewDraft(message, sender, targetId, result.state).catch(() => ({
+        ok: false, error: "Could not open this draft. Check the listing tab and try again.",
+      }));
     if (!await getTabIfPresent(targetId)) return { ok: false, error: "This listing tab was closed. Your other listing tabs are still open." };
     await activateTab(targetId);
   }
@@ -2041,7 +2163,9 @@ async function getBatchRecoveryForTab(sender) {
       reattachRunningBatch(job);
     }
   }
-  return { ok: true, recovery: publicBatchRecovery(job) };
+  const review = await mutateBatchReviews(records => records[job.batchId]);
+  return { ok: true, recovery: { ...publicBatchRecovery(job),
+    review: review?.ownerId === accountId ? publicBatchReview(review) : undefined } };
 }
 
 function withBatchRecoveryControl(operation, { cancelOnStop = false } = {}) {
@@ -2143,6 +2267,13 @@ async function resumeBatchGenerationIntent(message, sender) {
       recovery: publicBatchRecovery(job),
     };
   }
+  if (job.completedCount >= job.capacityEnd) {
+    const { capacity, error } = await getBatchCapacity();
+    if (!capacity?.allowed || !(capacity.available > 0)) return {
+      ok: false, error: error || capacity?.message || "Add credits to resume the remaining items.",
+    };
+    job.capacityEnd = job.completedCount + Math.floor(capacity.available);
+  }
   await persistBatchRecovery(job, { hadIssues: true });
   try {
     job.groups = await refreshBatchRecoveryGroups(job);
@@ -2168,12 +2299,20 @@ async function resumeBatchGenerationIntent(message, sender) {
     activeTabJob = job;
     try {
       await clearBatchRecoveryNudges(job);
+      const pending = (await chrome.storage.local.get(BATCH_GENERATION_REQUEST_KEY))[BATCH_GENERATION_REQUEST_KEY];
+      const pinned = pending?.batchId === job.batchId && !isCompletedBatchGenerationRequest(pending, job);
+      const first = job.groups.findIndex((_, i) => !readyBatchItems(job).includes(i + 1)) + 1;
+      const next = pinned ? pending.itemIndex : first;
+      const reusable = next === job.currentItemIndex && job.currentWorkTabId &&
+        await sendTabMessage(job.currentWorkTabId, { type: "BATCH_EMPTY_TAB", batchId: job.batchId }).catch(() => null);
       await persistBatchRecovery(job, {
+        deferredItems: pinned ? (job.deferredItems || []) : [],
+        currentItemIndex: next, currentGenerationAttemptId: null,
         status: "running",
         message: null,
         reason: null,
         sourceTabId: sender?.tab?.id || job.sourceTabId,
-        currentWorkTabId: null,
+        currentWorkTabId: reusable?.ok ? job.currentWorkTabId : null,
       }, { resume: true, expectedStopRevision: resumeStopRevision });
     } catch (error) {
       if (activeTabJob === job) activeTabJob = null;
@@ -2224,6 +2363,8 @@ async function discardBatchRecoveryIntent(message, sender) {
   const removed = await removeBatchRecoveryIfCurrent(job).catch(() => false);
   if (!removed) return incompleteBatchDiscard(job, "Could not clear the saved batch. Try again.");
   await clearBatchRecoveryNudges(job);
+  if (job.status !== "done" && sender.url)
+    await draftCache.discard(accountId, new URL(sender.url).origin, job.batchId).catch(() => {});
   return { ok: true };
 }
 
@@ -2242,7 +2383,7 @@ function mutateBatchGenerationRequest(operation) {
 
 function isCompletedBatchGenerationRequest(pending, job) {
   return pending?.accountId === job.ownerId && pending.batchId === job.batchId &&
-    Number(pending.itemIndex) > 0 && Number(pending.itemIndex) <= Number(job.completedCount || 0);
+    readyBatchItems(job).includes(Number(pending.itemIndex));
 }
 
 function clearBatchGenerationRequest(job, { discard = false } = {}) {
@@ -2266,7 +2407,7 @@ async function batchGenerationRequest(message, sender, save = false) {
     const itemIndex = Math.floor(Number(message?.itemIndex));
     if (!job || job.status !== "running" || !accountId || job.ownerId !== accountId || message.userId !== accountId ||
         message.batchId !== job.batchId || sender?.tab?.id !== job.currentWorkTabId ||
-        itemIndex !== job.currentItemIndex || itemIndex !== Number(job.completedCount || 0) + 1) {
+        itemIndex !== job.currentItemIndex || readyBatchItems(job).includes(itemIndex)) {
       return { ok: false, error: "This batch item is no longer active for the signed-in account." };
     }
     let pending = (await chrome.storage.local.get(BATCH_GENERATION_REQUEST_KEY))[BATCH_GENERATION_REQUEST_KEY];
@@ -3049,7 +3190,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         break;
 
       case "GET_RUNTIME_INFO":
-        sendResponse({ ok: true, batchDiagnosticsVersion: 2 });
+        sendResponse({ ok: true, batchDiagnosticsVersion: 2, draftRecovery: 2 });
         break;
 
       case "GET_BATCH_RECOVERY":
@@ -3108,6 +3249,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse(await batchGenerationRequest(message, sender));
         break;
 
+      case "BATCH_TEXT_READY": {
+        const owner = (await getStoredSession())?.user?.id;
+        const review = await mutateBatchReviews(async records => {
+          const row = records[message.batchId];
+          if (!owner || row?.ownerId !== owner || row.currentWorkTabId !== sender.tab?.id ||
+              row.currentItemIndex !== message.itemIndex) return;
+          row.textReady = message.itemIndex;
+          await chrome.storage.local.set({ [BATCH_REVIEW_STORAGE_KEY]: records });
+          return row;
+        });
+        if (review) await notifyBatchReview(review);
+        sendResponse({ ok: !!review });
+        break;
+      }
       case "BATCH_ITEM_WAITING": {
         const job = await getStoredBatchRecovery();
         const accountId = (await getStoredSession())?.user?.id;
@@ -3127,6 +3282,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case "SAVE_BATCH_GENERATION_REQUEST":
         sendResponse(await batchGenerationRequest(message, sender, true));
+        break;
+
+      case "CACHE_DRAFT":
+      case "READ_DRAFT":
+      case "HAS_DRAFT":
+      case "FORGET_DRAFT":
+        sendResponse(await draftAction(message, sender).catch(() => ({ ok: false })));
         break;
 
       case "SET_BATCH_FOLLOW":

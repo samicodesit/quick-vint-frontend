@@ -61,7 +61,7 @@ test("fresh same-account tab restores a running batch after all original tabs cl
     const saved = (await worker.evaluate(() => chrome.storage.local.get("quickvintBatchRecovery"))).quickvintBatchRecovery;
     expect(saved.sourceTabId).not.toBe(before.sourceTabId);
     await fresh.locator(".batch-recovery-resume").click();
-    await expect(fresh.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(fresh.locator(".batch-title")).toHaveText("Drafts ready to review");
     await expect.poll(() => flow.cleanup.length).toBe(1);
     expect(flow.requests).toHaveLength(3);
     expect(flow.requests[1].id).toBe(flow.requests[0].id);
@@ -110,7 +110,7 @@ test("a source tab navigated away from the create page does not strand the saved
     expect(saved.groups).toEqual(before.groups);
     expect(flow.requests).toHaveLength(1);
     await fresh.locator(".batch-recovery-resume").click();
-    await expect(fresh.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(fresh.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests[1].rawBody).toBe(flow.requests[0].rawBody);
   } finally { await flow.close(); }
 });
@@ -158,7 +158,7 @@ test("lost tabs after worker interruption do not leave a paused batch claiming i
     expect(flow.cleanup).toHaveLength(0);
     pending = false;
     await fresh.locator(".batch-recovery-resume").click();
-    await expect(fresh.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(fresh.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(new Set(flow.requests.map(request => request.id)).size).toBe(1);
   } finally { await flow.close(); }
 });

@@ -3745,7 +3745,7 @@ test.describe("AutoLister extension smoke flows", () => {
       "1 item",
     );
     await expect(modal.locator(".quickvint-upload-choice-single")).toContainText(
-      "Add photos to this page",
+      "Send photos from your phone",
     );
     await expect(modal.locator(".quickvint-upload-choice-multiple")).toContainText(
       "Multiple items",
@@ -3833,7 +3833,7 @@ test.describe("AutoLister extension smoke flows", () => {
     }
 
     await expect(batch.locator(".batch-capacity-note")).toContainText(
-      "You can generate 2 of 3 listings. Only the first 2 will be generated. The remaining 1 group will not be saved.",
+      "Generate 2 of 3 now. The remaining group will stay in this batch.",
     );
     await expect(batch.locator(".batch-start")).toHaveText(
       "Generate first 2 of 3",
@@ -3847,9 +3847,10 @@ test.describe("AutoLister extension smoke flows", () => {
     });
     await batch.locator(".batch-start").click();
     await expect(confirmation).resolves.toBe(
-      "You can generate 2 of 3 listings. Only the first 2 will be generated. The remaining 1 group will not be saved.",
+      "Generate 2 of 3 now. The remaining group will stay in this batch.",
     );
-    await expect(batch.locator(".batch-gallery")).toBeVisible();
+    await expect(batch.locator(".batch-gallery")).toBeHidden();
+    await expect(batch.locator(".batch-item-card")).toHaveCount(3);
   });
 
   for (const [mode, selector, destination] of [
@@ -3915,7 +3916,7 @@ test.describe("AutoLister extension smoke flows", () => {
       "1 item",
     );
     await expect(modal.locator(".quickvint-upload-choice-single")).toContainText(
-      "Voeg foto's toe aan deze pagina",
+      "Verstuur foto's vanaf je telefoon",
     );
     await expect(modal.locator(".quickvint-upload-choice-multiple")).toContainText(
       "Nieuwe advertenties maken. Deze advertentie verandert niet.",
@@ -4894,8 +4895,10 @@ test.describe("AutoLister extension smoke flows", () => {
     const flow = await openBatchJourney({ photos: 1, hostPhotoDelay: 3000 });
     try {
       await flow.start();
-      await expect.poll(() => flow.requests.length).toBe(1);
+      await flow.controller.waitForTimeout(1500);
+      expect(flow.requests).toHaveLength(0);
       expect(flow.cleanup).toHaveLength(0);
+      await expect.poll(() => flow.requests.length).toBe(1);
       expect(flow.requests[0].body.imageUrls).toEqual(["https://storage.test/photo-0.png"]);
       expect(flow.requests[0].body.imageMetadata).toHaveLength(1);
       expect(flow.requests[0].body.imageMetadata[0]).toMatchObject({
@@ -4912,68 +4915,26 @@ test.describe("AutoLister extension smoke flows", () => {
     } finally { await flow.close(); }
   });
 
-  test("incident reproduction: rejected Vinted upload still reports ready and refresh loses generated text", async ({ page }) => {
-    test.skip(process.env.AUTOLISTER_INCIDENT_REPRO !== "1", "Opt-in fault injection for the October 3 incident.");
-    const title = "Incident reproduction title";
-    const description = "Incident reproduction description";
-    await page.route("https://autolister.app/api/events/track", (route) => route.fulfill({ status: 204, body: "" }));
-    await page.route("https://autolister.app/api/generate", (route) => route.fulfill({
-      status: 200, contentType: "application/json",
-      body: JSON.stringify({ title, description, measurementAdvice: "" }),
-    }));
-    const pageUrl = "https://www.vinted.com/items/new";
-    await openContentHarness(page, null, { pageUrl, pageHtml: emptyListingFixture, emptyListing: true });
-    // Simulate the host rejecting the photo handoff. This is fault injection,
-    // not a claim about the actual error Vinted returned to the customer.
-    await page.evaluate(() => {
-      window.__rejectedPhotoCount = 0;
-      document.querySelector('[data-testid="add-photos-input"]').addEventListener("change", (event) => {
-        window.__rejectedPhotoCount = event.target.files.length;
-        const alert = document.createElement("div");
-        alert.id = "fixture-upload-error";
-        alert.textContent = "Simulated host photo-upload failure. Refresh required.";
-        document.body.append(alert);
-      });
+  test("incident reproduction: rejected Vinted uploads never report ready or use a draft", async () => {
+    const flow = await openBatchJourney({
+      photos: 5, nativeXhr: true, hostPhotoHttpStatus: 415, keepLocalPreview: true,
     });
-    const result = await page.evaluate(async (dataUrl) => {
-      const originalSendMessage = window.chrome.runtime.sendMessage;
-      const blobUrl = URL.createObjectURL(await (await fetch(dataUrl)).blob());
-      window.chrome.runtime.sendMessage = (message, callback) => {
-        if (message?.type === "PROXY_FETCH") {
-          setTimeout(() => callback?.({ ok: true, data: blobUrl }), 0);
-          return;
-        }
-        originalSendMessage(message, callback);
-      };
-      const listener = window.__extensionHarness.runtimeListeners.find((candidate) => typeof candidate === "function");
-      return new Promise((resolve) => listener({
-        type: "RUN_BATCH_ITEM", batchId: "incident-repro", itemIndex: 1, totalItems: 1,
-        files: Array.from({ length: 5 }, (_, i) => ({ url: `https://phone-upload.test/item-${i}.jpg`, name: `item-${i}.jpg` })),
-      }, {}, resolve));
-    }, tinyPngDataUrl);
-    expect(result).toMatchObject({ ok: true });
-    expect(await page.evaluate(() => window.__rejectedPhotoCount)).toBe(5);
-    await expect(page.locator("#fixture-upload-error")).toBeVisible();
-    await expect(page.locator(".photo-box")).toHaveCount(0);
-    await expect(page.locator("#quickvint-batch-tab-status")).toContainText("ready to review");
-    await expect(page.locator('[data-testid="title--input"]')).toHaveValue(title);
-    await expect(page.locator('[data-testid="description--input"]')).toHaveValue(description);
-    expect(await page.evaluate(() => window.__AUTOLISTER_TEST_HOOKS__.shouldWarnBeforeLeavingListing())).toBe(false);
-    const storage = await page.evaluate(() => window.__extensionHarness.storage);
-    expect(JSON.stringify(storage)).not.toContain(title);
-    expect(JSON.stringify(storage)).not.toContain(description);
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await installChromeHarness(page, null, storage);
-    await page.addScriptTag({ path: path.join(extensionPath, "lib/shared-ui-copy.js") });
-  await page.addScriptTag({ path: billingCatalogPath });
-  await page.addScriptTag({ path: languageDefaultsPath });
-    await page.addScriptTag({ path: qrCodePath });
-    await installTelemetryHarness(page, extensionPath);
-    await page.addScriptTag({ path: contentScriptPath });
-    await expect(page.locator("#quickvint-gen-btn")).toBeVisible();
-    await expect(page.locator('[data-testid="title--input"]')).toHaveValue("");
-    await expect(page.locator('[data-testid="description--input"]')).toHaveValue("");
-    console.log("INCIDENT_REPRO: five rejected photos; item returned ok; ready banner shown; no unload warning; generated text absent after reload with preserved extension storage.");
+    try {
+      await flow.start();
+      await expect(flow.controller.locator(".batch-recovery-resume")).toBeVisible();
+      const work = flow.context.pages().find(p => p !== flow.controller && p.url().includes("/items/new"));
+      expect(flow.hostPhotoRequests.map(r => r.status)).toEqual([415, 415, 415]);
+      await expect(work.locator("#quickvint-batch-tab-status")).not.toContainText("ready to review");
+      await expect(work.locator('[data-testid="title--input"]')).toHaveValue("");
+      await flow.controller.reload();
+      await expect(flow.controller.locator(".batch-recovery-resume")).toBeVisible();
+      const saved = await flow.worker.evaluate(async () =>
+        (await chrome.storage.local.get("quickvintBatchRecovery")).quickvintBatchRecovery);
+      expect(saved.groups[0]).toHaveLength(5);
+      expect(saved.completedCount).toBe(0);
+      expect(flow.requests).toHaveLength(0);
+      expect(flow.cleanup).toHaveLength(0);
+    } finally { await flow.close(); }
   });
 
   test("keeps batch grouping open after upload idle without refreshing fresh signed URLs", async ({
@@ -7863,7 +7824,7 @@ test.describe("AutoLister extension smoke flows", () => {
     );
   });
 
-  test("lets free users remove emojis locally and saves the preference", async ({
+  test("keeps the emoji preference without interrupting the generated draft", async ({
     page,
   }) => {
     const requestBodies = [];
@@ -7895,33 +7856,13 @@ test.describe("AutoLister extension smoke flows", () => {
     );
 
     await page.locator("#quickvint-gen-btn").click();
-    await expect(page.locator("#quickvint-description-apply-prompt")).toContainText(
-      "Remove emojis?",
-    );
-
-    await page.locator(".quickvint-apply-add").click();
-
-    await expect(page.locator('[data-testid="title--input"]')).toHaveValue(
-      "Black Test Jacket with emojis",
-    );
     await expect(page.locator('[data-testid="description--input"]')).toHaveValue(
-      "Clean black jacket Size EU 38 © brand ™",
+      "✨ Clean black jacket ✅ Size EU 38 © brand ™ 🇬🇧 #️⃣ 1️⃣",
     );
     expect(requestBodies).toHaveLength(1);
     expect(requestBodies[0].useEmojis).toBe(true);
-    expect(requestBodies[0].emojiRetry).toBe(false);
-    await expect(
-      page.locator("#quickvint-description-apply-prompt"),
-    ).toHaveCount(0);
-
-    const storedUseEmojis = await page.evaluate(
-      () => chrome.storage.local.get("useEmojis"),
-    );
-    expect(storedUseEmojis.useEmojis).toBe(false);
-    await expect(page.locator("#quickvint-emoji-toggle")).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    );
+    await expect(page.locator("#quickvint-description-apply-prompt")).toHaveCount(0);
+    await expect(page.locator("#quickvint-emoji-toggle")).toHaveAttribute("aria-pressed", "true");
   });
 
   test("lets free users claim a generation offer without regenerating", async ({
@@ -10067,171 +10008,30 @@ test.describe("own wardrobe rewrite widget", () => {
   });
 });
 
-  test("incident7067: batch resume preserves the committed generation identity", async () => {
-    test.skip(process.env.AUTOLISTER_INCIDENT_7067_REPRO !== "1", "Opt-in red regression. Batch resume currently replaces the committed request identity.");
-    const { context, serviceWorker, userDataDir } = await loadExtension();
-    const page = await context.newPage();
-    const requestBodies = []; const requestIds = []; const committed = new Set();
-    const cleanupRequests = [];
-    let listingLoads = 0;
-    let listRequests = 0;
-    let capacityRequests = 0;
-    let releaseBatchCapacity;
-    let releaseGenerate;
-    const batchCapacityMayFinish = new Promise((resolve) => {
-      releaseBatchCapacity = resolve;
-    });
-    const generateMayFinish = new Promise((resolve) => {
-      releaseGenerate = resolve;
-    });
-    try {
-      await serviceWorker.evaluate(() =>
-        chrome.storage.local.set({
-          supabaseSession: {
-            access_token: "test-access-token",
-            refresh_token: "test-refresh-token",
-            expires_at: Math.floor(Date.now() / 1000) + 3600,
-            user: { id: "test-user", email: "seller@example.com" },
-          },
-          userProfile: {
-            subscription_status: "active",
-            subscription_tier: "pro",
-            api_calls_this_month: 0,
-            pack_credits: 0,
-          },
-          selectedLanguage: "en",
-          selectedTitleLanguage: "en",
-          selectedDescriptionLanguage: "en",
-          tone: "standard",
-          useBulletPoints: true,
-          descriptionLength: "long",
-          useHashtags: true,
-        }),
-      );
-
-      await context.route("https://www.vinted.com/**", (route) => {
-        listingLoads += 1;
-        return route.fulfill({
-          status: 200,
-          contentType: "text/html",
-          body:
-            listingLoads === 1
-              ? emptyListingFixture
-              : delayedFileInputListingFixture,
-        });
-      });
-      await context.route("https://autolister.app/api/user/batch-capacity", async (route) => {
-        capacityRequests += 1;
-        if (capacityRequests > 2) await batchCapacityMayFinish;
-        return route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ allowed: true, available: 10 }),
-        });
-      });
-      await context.route("https://autolister.app/api/events/track", (route) =>
-        route.fulfill({ status: 204, body: "" }),
-      );
-      await context.route("https://autolister.app/api/generate", async (route) => {
-        const id = route.request().headers()["x-autolister-request-id"];
-        requestBodies.push(route.request().postDataJSON()); requestIds.push(id);
-        // Controlled local server model: first request commits, but both
-        // immediate transport attempts lose their responses.
-        committed.add(id);
-        if (requestIds.length <= 2) return route.abort("connectionreset");
-        return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({title:"Recovered batch item",description:"Recovered description",measurementAdvice:""})});
-      });
-      await context.route("https://autolister.app/api/phone-upload**", (route) => {
-        const url = new URL(route.request().url());
-        if (url.searchParams.get("action") === "cleanup") {
-          cleanupRequests.push(route.request().url());
-          return route.fulfill({ status: 204, body: "" });
-        }
-        listRequests += 1;
-        return route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            files: [
-              {
-                name: "batch-real-1.jpg",
-                path: "session/batch-real-1.jpg",
-                order: 0,
-                url: "https://storage.test/batch-real-1.jpg",
-              },
-              {
-                name: "batch-real-2.jpg",
-                path: "session/batch-real-2.jpg",
-                order: 1,
-                url: "https://storage.test/batch-real-2.jpg",
-              },
-            ],
-            count: 2,
-            complete: true,
-          }),
-        });
-      });
-      await context.route("https://storage.test/**", (route) =>
-        route.fulfill({
-          status: 200,
-          contentType: "image/png",
-          body: Buffer.from(tinyPngDataUrl.split(",")[1], "base64"),
-        }),
-      );
-
-      await page.goto("https://www.vinted.com/items/new", {
-        waitUntil: "domcontentloaded",
-      });
-      await page.evaluate(() => {
-        document.querySelectorAll(".photo-box").forEach((node) => node.remove());
-        document.querySelector('[data-testid="title--input"]').value = "";
-        document.querySelector('[data-testid="description--input"]').value = "";
-      });
-
-      await expect(page.locator("#quickvint-phone-btn")).toBeVisible();
-      await expect(page.locator("#quickvint-batch-btn")).toHaveCount(0);
-      await chooseBatchUpload(page);
-      await expect(
-        page.locator("#quickvint-batch-modal .batch-gallery .batch-photo"),
-      ).toHaveCount(2);
-      await page
-        .locator("#quickvint-batch-modal .batch-gallery .batch-photo")
-        .nth(0)
-        .click();
-      await page
-        .locator("#quickvint-batch-modal .batch-gallery .batch-photo")
-        .nth(1)
-        .click();
-      await page.locator("#quickvint-batch-modal .batch-mark-group").click();
-      const batchStartButton = page.locator(
-        "#quickvint-batch-modal .batch-start",
-      );
-      await expect(batchStartButton).toBeEnabled();
-      await batchStartButton.click();
-      await expect(batchStartButton.locator(".label")).toHaveText("Starting");
-      await expect(batchStartButton.locator(".quickvint-mirage")).toBeVisible();
-      releaseBatchCapacity();
-
-      await expect.poll(() => requestBodies.length).toBe(2);
-      await expect.poll(async () => (await serviceWorker.evaluate(() => chrome.storage.local.get("quickvintBatchRecovery"))).quickvintBatchRecovery?.status).toBe("paused");
-      const before = await serviceWorker.evaluate(() => chrome.storage.local.get("quickvintBatchRecovery"));
-      expect(before.quickvintBatchRecovery.completedCount).toBe(0);
-      // Resume through the real recovery UI, not a direct job function.
-      const resume = page.locator("#quickvint-batch-modal .batch-recovery-resume");
-      if (await resume.count()) await resume.click();
-      else {
-        const nudge = page.locator("#quickvint-batch-recovery-nudge");
-        await expect(nudge).toBeVisible();
-        await nudge.getByRole("button",{name:/resume/i}).click();
-      }
-      await expect.poll(() => requestBodies.length).toBe(3);
-      console.log("INCIDENT7067 "+JSON.stringify({requestIds,committedModelCalls:committed.size,samePayloadPhotos:JSON.stringify(requestBodies[0].imageUrls)===JSON.stringify(requestBodies[2].imageUrls)}));
-      expect(requestIds[2], "same batch item must recover its original request rather than commit another generation").toBe(requestIds[0]);
-    } finally {
-      releaseBatchCapacity?.(); releaseGenerate?.();
-      await context.close();
-      const owned = userDataDir;
-      if (!owned || !owned.startsWith(require("node:os").tmpdir()+"/quick-vint-e2e-")) throw new Error("unsafe profile cleanup");
-      fs.rmSync(owned,{recursive:true,force:true});
-    }
+test("incident7067: closing a tab after two lost responses preserves the committed request across restart", async () => {
+  let recover = false;
+  const flow = await openBatchJourney({
+    refreshUrls: true,
+    generate: ({ route, request, commits }) => recover
+      ? route.fulfill({ json: commits.get(request.id) })
+      : route.abort("connectionreset"),
   });
+  try {
+    await flow.start();
+    await expect.poll(() => flow.requests.length).toBeGreaterThanOrEqual(2);
+    const work = flow.context.pages().find(p => p !== flow.controller && p.url().includes("/items/new"));
+    await work.close();
+    const resume = flow.controller.locator(".batch-recovery-resume");
+    await expect(resume).toBeVisible();
+    await flow.restartWorker();
+    expect(flow.cleanup).toHaveLength(0);
+    const attempts = flow.requests.length;
+    recover = true;
+    await resume.click();
+    await expect.poll(() => flow.cleanup.length).toBe(1);
+    expect(flow.requests).toHaveLength(attempts + 1);
+    expect(new Set(flow.requests.map(r => r.id)).size).toBe(1);
+    expect(new Set(flow.requests.map(r => r.rawBody)).size).toBe(1);
+    expect(flow.commits.size).toBe(1);
+  } finally { await flow.close(); }
+});

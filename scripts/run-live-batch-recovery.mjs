@@ -202,6 +202,8 @@ if (runtimeInfo?.batchDiagnosticsVersion !== 2) {
   worker = await nextWorker;
   runtimeInfo = await nextRuntimeInfo;
 }
+const { verifyBatchWorker } = await import("./check-seller-batch.mjs");
+await verifyBatchWorker(preflightPage);
 await preflightPage.close();
 if (runtimeInfo?.batchDiagnosticsVersion !== 2) {
   throw new Error("Chrome is executing a stale extension worker.");
@@ -312,7 +314,7 @@ async function prepareTwoItemBatch(page) {
   await page.locator(".quickvint-upload-choice-multiple").click();
   const modal = page.locator("#quickvint-batch-modal");
   await modal.locator(".batch-computer-files-input").setInputFiles([imageOne, imageTwo]);
-  await modal.locator(".batch-title").filter({ hasText: "Organize items" }).waitFor({ timeout: 60000 });
+  await modal.locator(".batch-gallery .batch-photo").nth(1).waitFor({ timeout: 60000 });
   for (let index = 0; index < 2; index += 1) {
     await modal.locator(".batch-photo-wrap:not([hidden]) .batch-photo").first().click();
     await modal.locator(".batch-mark-group").click();
@@ -331,13 +333,11 @@ async function prepareTwoItemBatch(page) {
 }
 
 async function collectReadyWorkPages(sourcePage, expected) {
-  await sourcePage.locator("#quickvint-batch-modal .batch-status").filter({
-    hasText: `${expected} listings ready`,
-  }).waitFor({ timeout: 240000 });
+  await sourcePage.locator("#quickvint-batch-modal .batch-dismiss").waitFor({ timeout: 240000 });
   const workPages = context.pages().filter((page) =>
     page !== sourcePage && new URL(page.url()).origin === origin && new URL(page.url()).pathname === "/items/new"
   );
-  if (workPages.length < expected) {
+  if (workPages.length !== expected) {
     throw new Error(`Expected ${expected} real Vinted work tabs, found ${workPages.length}.`);
   }
   const results = [];
@@ -647,52 +647,24 @@ try {
       lastCompletedWorkTabId: recovery.lastCompletedWorkTabId,
     } : null;
   });
-  await recoverySource.locator("#quickvint-batch-modal .batch-title").filter({
-    hasText: "Batch paused",
-  }).waitFor({ timeout: 20000 }).catch(async (error) => {
-    diagnostics.recovery.pageAfterReload = await recoverySource.evaluate(() => ({
-      url: location.href,
-      batchModal: Boolean(document.querySelector("#quickvint-batch-modal")),
-      phoneButton: Boolean(document.querySelector("#quickvint-phone-btn")),
-      signInVisible: Boolean(document.querySelector("#quickvint-signin-btn")?.offsetParent),
-    }));
-    throw error;
-  });
-  diagnostics.recovery.promptDelayMs = Date.now() - recoveryStart;
-  diagnostics.recovery.pausedReadyText = await recoverySource
-    .locator("#quickvint-batch-modal .batch-subtitle")
-    .innerText();
-  const workPages = context.pages().filter((page) => page !== recoverySource && page.url().startsWith(origin));
-  diagnostics.recovery.workPageUrls = workPages.map((page) => page.url());
-  let nudgePage = null;
-  for (const page of workPages) {
-    if (await page.locator("#quickvint-batch-recovery-nudge").isVisible().catch(() => false)) {
-      nudgePage = page;
-      break;
-    }
+  // A running checkpoint reattaches automatically. Only an actual pause
+  // should require a return control and an explicit Resume.
+  const resume = recoverySource.locator("#quickvint-batch-modal .batch-recovery-resume");
+  const done = recoverySource.locator("#quickvint-batch-modal .batch-dismiss");
+  await done.or(resume).waitFor({ timeout: 240000 });
+  diagnostics.recovery.automatic = await done.isVisible();
+  if (!diagnostics.recovery.automatic) {
+    diagnostics.recovery.pausedReadyText = await recoverySource.locator("#quickvint-batch-modal .batch-subtitle").innerText();
+    const nudge = recoveryWorkPage.locator(".quickvint-batch-recovery-return");
+    await nudge.waitFor({ timeout: 10000 });
+    diagnostics.recovery.automaticNudge = true;
+    await recoveryWorkPage.bringToFront();
+    await nudge.click();
+    await recoverySource.waitForFunction(() => document.hasFocus(), null, { timeout: 10000 });
+    diagnostics.recovery.returnedToController = true;
+    await resume.click();
   }
-  diagnostics.recovery.automaticNudge = Boolean(nudgePage);
-  diagnostics.recovery.routing = await (await getCurrentWorker()).evaluate(async () => {
-    const recovery = (await chrome.storage.local.get("quickvintBatchRecovery")).quickvintBatchRecovery;
-    const tabs = await chrome.tabs.query({});
-    const targetTab = tabs.find((tab) => tab.id === recovery?.lastCompletedWorkTabId) || null;
-    return {
-      recovery: recovery ? {
-        status: recovery.status,
-        sourceTabId: recovery.sourceTabId,
-        currentWorkTabId: recovery.currentWorkTabId,
-        lastCompletedWorkTabId: recovery.lastCompletedWorkTabId,
-      } : null,
-      targetTab: targetTab ? { id: targetTab.id, url: targetTab.url, status: targetTab.status } : null,
-    };
-  });
-  if (!nudgePage) throw new Error("Recovery nudge did not reach any generated work tab.");
-  await nudgePage.bringToFront();
-  const recoveryNudge = nudgePage.locator("#quickvint-batch-recovery-nudge");
-  await recoveryNudge.getByRole("button", { name: "Return to batch" }).click();
-  await recoverySource.waitForFunction(() => document.hasFocus(), null, { timeout: 10000 });
-  diagnostics.recovery.returnedToController = true;
-  await recoverySource.getByRole("button", { name: /Resume \d+ remaining/ }).click();
+  diagnostics.recovery.recoveryDelayMs = Date.now() - recoveryStart;
   diagnostics.recovery.workTabs = await collectReadyWorkPages(recoverySource, 2);
   diagnostics.recovery.readyText = await recoverySource
     .locator("#quickvint-batch-modal .batch-subtitle")

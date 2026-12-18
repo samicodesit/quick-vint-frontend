@@ -53,7 +53,7 @@ test("simultaneous Return clicks from retained listings create one recovery cont
     const controller = flow.context.pages().find(page => !work.includes(page) && page.url().includes("/items/new"));
     await expect(controller.locator(".batch-recovery-resume")).toBeVisible();
     await controller.locator(".batch-recovery-resume").click();
-    await expect(controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     await expect.poll(() => flow.cleanup.length).toBe(1);
     expect(flow.requests).toHaveLength(3);
     expect(new Set(flow.requests.map(request => request.id)).size).toBe(2);
@@ -63,7 +63,7 @@ test("simultaneous Return clicks from retained listings create one recovery cont
   }
 });
 
-test("the inline Resume and footer share one action and one generation request", async () => {
+test("one Resume action rejects double clicks and replays one generation request", async () => {
   const flow = await pausedBatch();
   const metadata = holdRecoveryMetadata(flow);
   try {
@@ -73,16 +73,15 @@ test("the inline Resume and footer share one action and one generation request",
     const footer = flow.controller.locator(".batch-recovery-resume");
     const discard = flow.controller.locator(".batch-recovery-discard");
     await expect(head.locator(".batch-status.warning")).toBeVisible();
-    await expect(inline).toHaveAccessibleName("Resume");
-    await expect(inline).toBeVisible();
+    await expect(inline).toHaveCount(0);
     await expect(footer).toBeVisible();
-    await inline.dblclick();
+    await footer.dblclick();
     await expect.poll(() => metadata.hits).toBe(1);
-    await expect(inline).toHaveAccessibleName("Resuming");
-    for (const button of [inline, footer, discard]) await expect(button).toBeDisabled();
+    await expect(footer).toHaveAccessibleName("Resuming");
+    for (const button of [footer, discard]) await expect(button).toBeDisabled();
     await footer.evaluate(button => button.click());
     metadata.release();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     await expect.poll(() => flow.cleanup.length).toBe(1);
     expect(metadata.hits).toBe(1);
     expect(flow.requests).toHaveLength(2);
@@ -110,7 +109,7 @@ test("duplicate bound Resume messages during metadata refresh start only one run
     metadata.release();
     const responses = await Promise.all([first, second]);
     expect(responses.filter(response => response.ok)).toHaveLength(1);
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     await expect.poll(() => flow.cleanup.length).toBe(1);
     expect(flow.requests).toHaveLength(2);
     expect(new Set(flow.requests.map(request => request.id)).size).toBe(1);
@@ -144,7 +143,7 @@ test("acknowledged Stop invalidates an in-flight Resume without another generati
     expect(flow.cleanup).toHaveLength(0);
     expect(await work.locator('input[type="file"]').evaluate(input => input.files.length)).toBe(2);
     await flow.controller.locator(".batch-recovery-resume").click();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests).toHaveLength(2);
     expect(new Set(flow.requests.map(request => request.id)).size).toBe(1);
   } finally { metadata.release(); await Promise.allSettled([resume]); await flow.close(); }
@@ -174,7 +173,7 @@ for (const queuedCount of [2, 4]) test(`${queuedCount} Resume messages queued be
     expect(after.status).toBe("paused");
     expect(after.reason).toBe("user_stopped");
     await flow.controller.locator(".batch-recovery-resume").click();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests).toHaveLength(2);
     expect(new Set(flow.requests.map(request => request.id)).size).toBe(1);
   } finally { metadata.release(); await Promise.allSettled(pending); await flow.close(); }
@@ -238,7 +237,7 @@ test("Resume disables conflicting Discard while recovery metadata is pending", a
     await expect(flow.controller.locator(".batch-recovery-discard")).toBeDisabled();
     expect(flow.cleanup).toHaveLength(0);
     metadata.release();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     await expect.poll(() => flow.cleanup.length).toBe(1);
   } finally { metadata.release(); await flow.close(); }
 });
@@ -273,7 +272,7 @@ test("Stop also wins after Resume reserves the runner and is clearing its old gu
     expect(flow.requests).toHaveLength(1);
     expect(flow.cleanup).toHaveLength(0);
     await flow.controller.locator(".batch-recovery-resume").click();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests).toHaveLength(2);
   } finally {
     await flow.worker.evaluate(() => globalThis.__qaReleaseClearNudge?.()).catch(() => {});
@@ -307,7 +306,7 @@ test("Stop before the opened listing tab is ready issues no generation request",
     expect(flow.requests).toHaveLength(0);
     expect(flow.cleanup).toHaveLength(0);
     await flow.controller.locator(".batch-recovery-resume").click();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests).toHaveLength(1);
   } finally {
     await flow.worker.evaluate(() => globalThis.__qaReleaseBatchReady?.()).catch(() => {});
@@ -399,7 +398,7 @@ test("completion cleanup failure never turns a generated listing into failed gen
       new URL(route.request().url()).searchParams.get("action") === "cleanup"
         ? route.fulfill({ status: 500, json: { error: "Controlled cleanup failure" } }) : route.fallback());
     await flow.start();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     const work = flow.context.pages().find(page => page !== flow.controller && page.url().includes("/items/new"));
     await expect(work.locator('[data-testid="media-upload-grid"] img')).toHaveCount(2);
     expect(flow.requests).toHaveLength(1);

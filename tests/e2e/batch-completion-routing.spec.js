@@ -39,7 +39,7 @@ test("a closed completed controller cannot strand a fresh batch setup", async ()
     await expect(fresh.locator("#quickvint-phone-btn")).toBeVisible();
     await prepare(fresh);
     await fresh.locator(".batch-start").click();
-    await expect(fresh.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(fresh.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests).toHaveLength(2);
     const work = flow.context.pages().filter(page => page !== fresh && page.url().includes("/items/new"));
     expect(work).toHaveLength(2);
@@ -84,13 +84,13 @@ for (const deliver of [true, false]) test(`a later batch preserves earlier ${del
     await expect.poll(() => flow.requests.length).toBe(2);
     if (deliver) await flow.worker.evaluate(() => globalThis.__qaReleaseDone());
     await flow.controller.bringToFront();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     await flow.controller.locator(".batch-dismiss").click();
     await expect(flow.controller.locator("#quickvint-batch-modal")).toHaveCount(0);
     const active = (await flow.worker.evaluate(() => chrome.storage.local.get("quickvintBatchRecovery"))).quickvintBatchRecovery;
     expect(active.status).toBe("running");
     releaseSecond();
-    await expect(second.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(second.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests).toHaveLength(2);
     await flow.worker.evaluate(() => AutoListerBackgroundTelemetry.flush());
     expect(flow.events.some(event => event.event === "batch_failed")).toBe(false);

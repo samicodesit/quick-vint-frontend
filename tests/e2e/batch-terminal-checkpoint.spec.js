@@ -35,7 +35,7 @@ for (const failure of ["final-write-once", "terminal-remove", "request-remove-on
         return route.fallback();
       });
       await flow.start();
-      await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+      await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
       await expect.poll(() => flow.cleanup.length).toBe(1);
       expect(completionAtCleanup.status).toBe("done");
       expect(completionAtCleanup.completedCount).toBe(1);
@@ -103,7 +103,7 @@ test("persistent completed-request cleanup failure keeps terminal proof until st
       };
     });
     await flow.start();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     await expect.poll(() => flow.cleanup.length).toBe(1);
     const saved = await flow.worker.evaluate(() => chrome.storage.local.get(["quickvintBatchRecovery", "quickvintBatchGenerationRequest"]));
     expect(saved.quickvintBatchRecovery.status).toBe("done");
@@ -164,7 +164,7 @@ test("an expired batch can reopen its missing controller and start a new batch f
     await restored.locator(".batch-photo").nth(1).click();
     await restored.locator(".batch-mark-group").click();
     await restored.locator(".batch-start").click();
-    await expect(restored.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(restored.locator(".batch-title")).toHaveText("Drafts ready to review");
     expect(flow.requests).toHaveLength(2);
     expect(flow.cleanup).toEqual(["cancelled", "completed"]);
   } finally { await flow.close(); }
@@ -187,7 +187,7 @@ test("a late completed-batch dismissal cannot erase a newly started batch", asyn
       };
     });
     await flow.start();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     await expect.poll(async () => (await sendFromExtensionContent(flow.context, flow.controller, { type: "QUICKVINT_TAB_JOB_HEARTBEAT", kind: "batch" })).active).toBe(false);
     const old = (await flow.worker.evaluate(() => chrome.storage.local.get("quickvintBatchRecovery"))).quickvintBatchRecovery;
     await flow.worker.evaluate(() => {

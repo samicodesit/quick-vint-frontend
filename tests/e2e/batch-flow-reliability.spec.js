@@ -48,11 +48,8 @@ test("batch does not discard source photos or report completion when the host re
   const flow = await openBatchJourney({ rejectHostPhotos: true });
   try {
     await flow.start();
-    await expect.poll(() => flow.requests.length).toBe(1);
-    const work = flow.context.pages().find(page => page !== flow.controller && page.url().includes("/items/new"));
-    await work.bringToFront();
-    await expect(work.locator('[data-testid="title--input"]')).toHaveValue("Item 1");
-    await work.waitForTimeout(1500);
+    await expect(flow.controller.locator(".batch-recovery-resume")).toBeVisible({ timeout: 18000 });
+    expect(flow.requests).toHaveLength(0);
     expect(flow.cleanup).toHaveLength(0);
     const saved = await flow.worker.evaluate(() => chrome.storage.local.get("quickvintBatchRecovery"));
     expect(saved.quickvintBatchRecovery.completedCount).toBe(0);
@@ -60,14 +57,16 @@ test("batch does not discard source photos or report completion when the host re
   } finally { await flow.close(); }
 });
 
-test("batch prepares generated details promptly but only completes after host photo uploads finish", async () => {
+test("batch only starts generation after host photos finish", async () => {
   const flow = await openBatchJourney({ hostPhotoDelay: 3500 });
   try {
     await flow.start();
-    await expect.poll(() => flow.requests.length, { timeout: 2500 }).toBe(1);
+    await flow.controller.waitForTimeout(2000);
+    expect(flow.requests).toHaveLength(0);
+    expect(flow.cleanup).toHaveLength(0);
+    await expect.poll(() => flow.requests.length).toBe(1);
     const work = flow.context.pages().find(page => page !== flow.controller && page.url().includes("/items/new"));
     await expect(work.locator('[data-testid="title--input"]')).toHaveValue("Item 1");
-    expect(flow.cleanup).toHaveLength(0);
     expect(flow.requests[0].body.imageUrls).toEqual(flow.files.map(file => file.url));
     await expect.poll(() => flow.cleanup.length).toBe(1);
     expect(await work.locator('.photo-box img').evaluateAll(images => images.every(image => image.src.startsWith("https://images1.vinted.net/") && image.complete && image.naturalWidth > 0))).toBe(true);

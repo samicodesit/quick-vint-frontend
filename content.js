@@ -56,7 +56,6 @@
   let releaseUpdateCheckStarted = false;
   const DESCRIPTION_APPLY_PROMPT_ID = "quickvint-description-apply-prompt";
   const LIMIT_FOLLOWUP_MODAL_ID = "quickvint-limit-followup-modal";
-  const BATCH_REVIEW_MODAL_ID = "quickvint-batch-review-modal";
   const BATCH_RECOVERY_NUDGE_ID = "quickvint-batch-recovery-nudge";
   const TITLE_LANGUAGE_SELECT_ID = "quickvint-title-language-select";
   const DESCRIPTION_LANGUAGE_SELECT_ID = "quickvint-description-language-select";
@@ -77,17 +76,13 @@
   const BATCH_SIGNED_URL_REFRESH_SAFETY_MS = 15 * 60 * 1000;
   const BATCH_ESTIMATED_ITEM_DURATION_MS = 2 * 60 * 1000;
   const BATCH_UPLOAD_WAIT_TIMEOUT_MS = 60000;
-  const EMOJI_RETRY_PROMPT_HANDLED_KEY = "quickvintEmojiRetryPromptHandled";
+
   const INLINE_LANGUAGE_HINT_DONE_KEY = "quickvintInlineLanguageHintDone";
   const LANGUAGE_PREFERENCE_TOUCHED_KEY = "quickvintLanguagePreferenceTouched";
   const OFFER_DISMISSED_KEY_PREFIX = "quickvintOfferDismissed";
   const OFFER_LAST_SHOWN_KEY_PREFIX = "quickvintOfferLastShown";
   const LIMIT_PAYWALL_SEEN_KEY_PREFIX = "quickvintLimitPaywallSeen";
   const OFFER_SHOW_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
-  const BATCH_REVIEW_STATE_KEY_PREFIX = "quickvintBatchReviewPrompt";
-  const BATCH_REVIEW_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
-  const CHROME_STORE_REVIEW_URL =
-    "https://chromewebstore.google.com/detail/autolister-ai-vinted-desc/mommklhpammnlojjobejddmidmdcalcl/reviews";
   const FREE_LIMIT_OFFER_COPY_KEY = "free_limit";
   const STARTER_DAILY_LIMIT_OFFER_COPY_KEY = "starter_daily_limit";
   const STARTER_DAILY_PRO_CAMPAIGN_KEY = "starter_daily_pro_offer_v1";
@@ -105,8 +100,6 @@
   ]);
   const USER_USAGE_SNAPSHOT_STORAGE_KEY = "quickvintUserUsageSnapshot";
   const OPEN_SETTINGS_ON_NEXT_POPUP_KEY = "quickvintOpenSettingsOnNextPopup";
-  const EMOJI_SEQUENCE_REGEX =
-    /(?:[0-9#*]\uFE0F?\u20E3)|(?:[\u{1F1E6}-\u{1F1FF}]{2})|(?:\p{Emoji_Presentation}|\p{Emoji}\uFE0F)(?:\p{Emoji_Modifier})?(?:\u200D(?:\p{Emoji_Presentation}|\p{Emoji}\uFE0F)(?:\p{Emoji_Modifier})?)*/gu;
   const SELECTORS = {
     title: 'input[data-testid="title--input"]',
     description: 'textarea[data-testid="description--input"]',
@@ -840,9 +833,9 @@
     en: {
       title: "How many items do you want to sell?",
       singleLabel: "1 item",
-      singleNote: "Add photos to this page",
+      singleNote: "Send photos from your phone",
       multipleLabel: "Multiple items",
-      multipleNote: "Create new listings",
+      multipleNote: "Use your phone or computer",
       multipleCurrentListingNote: "Create new listings. This listing will not change.",
       close: "Close upload choices",
     },
@@ -876,9 +869,9 @@
     nl: {
       title: "Hoeveel items wil je verkopen?",
       singleLabel: "1 item",
-      singleNote: "Voeg foto's toe aan deze pagina",
+      singleNote: "Verstuur foto's vanaf je telefoon",
       multipleLabel: "Meerdere items",
-      multipleNote: "Nieuwe advertenties maken",
+      multipleNote: "Via telefoon of computer",
       multipleCurrentListingNote: "Nieuwe advertenties maken. Deze advertentie verandert niet.",
       close: "Uploadkeuzes sluiten",
     },
@@ -948,9 +941,9 @@
     pl: {
       title: "Ile rzeczy chcesz sprzedać?",
       singleLabel: "1 rzecz",
-      singleNote: "Dodaj zdjęcia do tej strony",
+      singleNote: "Prześlij zdjęcia z telefonu",
       multipleLabel: "Wiele rzeczy",
-      multipleNote: "Utwórz nowe oferty",
+      multipleNote: "Z telefonu lub komputera",
       multipleCurrentListingNote: "Utwórz nowe oferty. Ta oferta się nie zmieni.",
       close: "Zamknij wybór przesyłania",
     },
@@ -1121,8 +1114,6 @@
   let listingToolsReadyTracked = false;
   let signedOutToolsReadyTracked = false;
   let batchTabStatusTimer = null;
-  let batchReviewPromptHandledThisPage = false;
-  let pendingBatchReviewPrompt = null;
   let emojiToggleSyncTimer = null;
   let hashtagsToggleSyncTimer = null;
   let descriptionFooterSyncTimer = null;
@@ -2324,115 +2315,6 @@
     return suffix ? `${prefix}:${userId}:${suffix}` : `${prefix}:${userId}`;
   }
 
-  async function showBatchReviewPrompt({ total = 0, force = false } = {}) {
-    if (
-      document.getElementById(BATCH_REVIEW_MODAL_ID) ||
-      (!force && batchReviewPromptHandledThisPage)
-    ) {
-      return false;
-    }
-
-    const stateKey = await getPerUserStorageKey(BATCH_REVIEW_STATE_KEY_PREFIX);
-    const stored = await chrome.storage.local.get(stateKey);
-    const state = stored[stateKey] || {};
-    if (
-      !force &&
-      (state.reviewOpened ||
-        Date.now() - Number(state.snoozedAt || 0) < BATCH_REVIEW_SNOOZE_MS)
-    ) {
-      return false;
-    }
-
-    const listingCount = Math.max(1, Number(total) || 1);
-    const previousFocus = document.activeElement;
-    const modal = document.createElement("div");
-    modal.id = BATCH_REVIEW_MODAL_ID;
-    modal.setAttribute("role", "dialog");
-    modal.setAttribute("aria-modal", "true");
-    modal.setAttribute("aria-labelledby", "quickvint-batch-review-title");
-    modal.innerHTML = `
-      <div class="quickvint-batch-review-card">
-        <button type="button" class="quickvint-batch-review-close" aria-label="Not now">&times;</button>
-        <div class="quickvint-batch-review-visual" aria-hidden="true">
-          <span class="quickvint-batch-review-sheet sheet-back"><i></i><i></i></span>
-          <span class="quickvint-batch-review-sheet sheet-middle"><i></i><i></i></span>
-          <span class="quickvint-batch-review-sheet sheet-front"><b>✓</b><i></i><i></i></span>
-        </div>
-        <div class="quickvint-batch-review-kicker"><span>✓</span> Batch complete</div>
-        <h2 id="quickvint-batch-review-title">Impressive, isn’t it?</h2>
-        <p>You just created ${listingCount} listing${listingCount === 1 ? "" : "s"} in one go. If AutoLister saved you time, an honest review helps other sellers discover it.</p>
-        <div class="quickvint-batch-review-actions">
-          <a class="quickvint-batch-review-primary" href="${CHROME_STORE_REVIEW_URL}" target="_blank" rel="noopener noreferrer">
-            <span>Share your experience</span>
-          </a>
-          <button type="button" class="quickvint-batch-review-secondary">Not now</button>
-        </div>
-      </div>
-    `;
-
-    let closing = false;
-    const finish = async (reviewOpened) => {
-      if (closing) return;
-      closing = true;
-      batchReviewPromptHandledThisPage = true;
-      document.removeEventListener("keydown", onKeyDown);
-      modal.classList.add("is-closing");
-      const nextState = reviewOpened
-        ? { reviewOpened: true }
-        : { snoozedAt: Date.now() };
-      chrome.storage.local.set({ [stateKey]: nextState }).catch(() => {});
-      trackGrowthEvent(
-        reviewOpened
-          ? "batch_review_prompt_opened"
-          : "batch_review_prompt_snoozed",
-        { total: listingCount },
-      );
-      setTimeout(() => {
-        modal.remove();
-        if (previousFocus instanceof HTMLElement) previousFocus.focus();
-      }, 150);
-    };
-
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        finish(false);
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const focusable = [...modal.querySelectorAll("a, button")];
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
-      }
-    };
-
-    modal
-      .querySelector(".quickvint-batch-review-primary")
-      ?.addEventListener("click", () => finish(true));
-    modal
-      .querySelectorAll(
-        ".quickvint-batch-review-close, .quickvint-batch-review-secondary",
-      )
-      .forEach((button) =>
-        button.addEventListener("click", () => finish(false)),
-      );
-    modal.addEventListener("click", (event) => {
-      if (event.target === modal) finish(false);
-    });
-    document.addEventListener("keydown", onKeyDown);
-    document.body.appendChild(modal);
-    requestAnimationFrame(() => modal.classList.add("is-visible"));
-    modal.querySelector(".quickvint-batch-review-primary")?.focus();
-    trackGrowthEvent("batch_review_prompt_shown", { total: listingCount });
-    return true;
-  }
-
   async function isOfferLocallyDismissed(offer) {
     if (!offer?.campaignKey) return true;
     const key = await getPerUserStorageKey(
@@ -3009,6 +2891,7 @@
 
   function revokeCapturedPromptUpload(reason = "replace") {
     if (!capturedPromptUpload) return;
+    capturedPromptUpload.nativeUpload?.close();
     capturedPromptUpload.manualStorage?.controller.abort();
     cleanupCapturedPromptUploadStorage(capturedPromptUpload, reason);
     capturedPromptUpload.files.forEach((entry) => {
@@ -3069,6 +2952,7 @@
   ) {
     const fileList = Array.from(files || []).filter(Boolean);
     if (!fileList.length) return null;
+    document.querySelector("#quickvint-batch-tab-status [data-restore]")?.closest("#quickvint-batch-tab-status")?.remove();
     originalPhotoRevision++;
     batchPhotoAliases = null;
     listingPhotoController?.newOriginalUpload();
@@ -3089,8 +2973,8 @@
     const manualStorage = existingUpload?.manualStorage ||
       (source === "manual_file_input" ? { nextOrder: 0, controller: new AbortController(), pending: new Set() } : null);
     const newFiles = fileList.map((file, index) => ({
-      objectUrl: URL.createObjectURL(file),
-      ...(source === "manual_file_input" ? { originalFile: file, storageOrder: manualStorage.nextOrder++ } : {}),
+      objectUrl: URL.createObjectURL(file), originalFile: file,
+      ...(source === "manual_file_input" ? { storageOrder: manualStorage.nextOrder++ } : {}),
       generateUrl:
         typeof generateUrls[index] === "string" && generateUrls[index]
           ? generateUrls[index]
@@ -3221,6 +3105,9 @@
       return;
     }
 
+    capturedUpload.nativeUpload?.close();
+    capturedUpload.nativeUpload = null;
+    originalPhotoRevision++;
     const [removedFile] = capturedUpload.files.splice(index, 1);
     if (removedFile?.objectUrl) {
       URL.revokeObjectURL(removedFile.objectUrl);
@@ -4325,7 +4212,16 @@
   function getVisibleUploadedPhotoCount() {
     const grid = document.querySelector(SELECTORS.mediaGrid);
     if (!grid) return getUploadedImageUrls().length;
-    return grid.querySelectorAll(SELECTORS.mediaPhotoBox).length;
+    return grid.querySelectorAll(SELECTORS.mediaPhotoBox).length || grid.querySelectorAll(SELECTORS.mediaImage).length;
+  }
+
+  function observeSingleUpload(input) {
+    if (location.pathname !== "/items/new" || !capturedPromptUpload) return;
+    capturedPromptUpload.nativeUpload?.close();
+    capturedPromptUpload.nativeUpload = null;
+    try {
+      capturedPromptUpload.nativeUpload = globalThis.AutoListerBatchPhotos?.watch(input, Array.from(input.files));
+    } catch { /* The native form can still report upload problems. */ }
   }
 
   function bindPromptUploadFileCapture() {
@@ -4340,6 +4236,7 @@
       const registration = registerPromptUploadFiles(input.files, "manual_file_input", {
         append: shouldAppendToCapturedPromptUpload(),
       });
+      observeSingleUpload(input);
       startManualStorageUpload(registration);
     };
 
@@ -4501,6 +4398,7 @@
       const nextUserId = changes.supabaseSession.newValue?.user?.id || null;
       if (nextUserId !== batchAuthUserId) {
         singlePhoneUploadScope = null;
+        document.querySelector("#quickvint-batch-tab-status [data-restore]")?.closest("#quickvint-batch-tab-status")?.remove();
         document.getElementById("quickvint-upgrade-feedback")?.remove();
         listingPhotoController?.stop();
         listingModelEnabled = undefined;
@@ -4515,7 +4413,6 @@
         batchNavigationItem = null;
         batchProgressContext = {};
         trackedBatchRecoveryId = null;
-        pendingBatchReviewPrompt = null;
         document.getElementById(BATCH_RECOVERY_NUDGE_ID)?.remove();
         document.getElementById("quickvint-batch-tab-status")?.remove();
         batchRecoveryCheckStarted = false;
@@ -4585,6 +4482,22 @@
       return true;
     }
 
+    if (message?.type === "CHECK_DRAFT") {
+      const current = batchNavigationItem?.batchId === message.batchId && batchNavigationItem?.itemIndex === message.itemIndex &&
+        location.pathname === "/items/new" && batchAuthUserId === message.owner;
+      sendResponse({ ok: current && (batchNavigationEdited || getVisibleUploadedPhotoCount() > 0),
+        empty: !isBusy && !batchNavigationEdited && isEmptyDraftForm() });
+      return false;
+    }
+    if (message?.type === "RESTORE_DRAFT") {
+      restoreDraft(message).then(sendResponse, error => sendResponse({ ok: false, error: error.message }));
+      return true;
+    }
+    if (message?.type === "BATCH_EMPTY_TAB") {
+      sendResponse({ ok: location.pathname === "/items/new" && !isBusy && !batchNavigationEdited &&
+        (!batchNavigationItem || batchNavigationItem.batchId === message.batchId) && isEmptyDraftForm() });
+      return false;
+    }
     if (message?.type === "RUN_BATCH_ITEM") {
       runBatchItem(message)
         .then((result) => sendResponse(result))
@@ -4592,7 +4505,10 @@
           console.error("Batch item error:", err);
           sendResponse({
             ok: false,
-            error: err.message || "Batch item failed.",
+            photoFailure: ["HOST_PHOTO_CONFIRMATION_TIMEOUT", "HOST_PHOTO_FORM_ERROR"].includes(err.batchEvidence?.errorCode),
+            uploadBlocked: ["host_rate_limited", "host_access_denied"].includes(err.batchEvidence?.resultStatus),
+            error: err.batchEvidence?.resultStatus === "host_rate_limited"
+              ? "Vinted is limiting uploads. Wait a few minutes before resuming." : err.message || "Batch item failed.",
             diagnostics: err.batchEvidence,
           });
         });
@@ -4604,20 +4520,6 @@
       batchItemTask.controller.abort();
       sendResponse({ ok: true });
       return false;
-    }
-
-    if (message?.type === "SHOW_BATCH_REVIEW_PROMPT") {
-      if (message.deferUntilBatchDismissed) {
-        pendingBatchReviewPrompt = { total: message.total };
-        sendResponse({ ok: true, shown: false, deferred: true });
-        return false;
-      }
-      showBatchReviewPrompt(message)
-        .then((shown) => sendResponse({ ok: true, shown }))
-        .catch((error) =>
-          sendResponse({ ok: false, error: error?.message || "Prompt unavailable." }),
-        );
-      return true;
     }
 
     if (message?.type === "SHOW_BATCH_RECOVERY_NUDGE") {
@@ -6477,6 +6379,14 @@
         background: var(--autolister-arch-action, #4f46e5);
       }
 
+      #${BATCH_MODAL_ID}.organizing .batch-review.is-all-grouped .batch-gallery-section { display: none; }
+      #${BATCH_MODAL_ID} .batch-select-photo {
+        position: absolute; inset: 0; width: 100%; height: 100%; padding: 0;
+        border: 0; background: transparent; cursor: pointer;
+      }
+      #${BATCH_MODAL_ID} .batch-photo:has(.batch-select-photo:focus-visible) {
+        outline: 3px solid #006970; outline-offset: 2px;
+      }
       #${BATCH_MODAL_ID} .batch-inline-actions {
         display: flex;
         align-items: center;
@@ -8694,374 +8604,6 @@
 
       #${DESCRIPTION_APPLY_PROMPT_ID} button:hover {
         filter: brightness(0.98);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} {
-        position: fixed;
-        inset: 0;
-        z-index: 2147483647;
-        display: grid;
-        place-items: center;
-        padding: 20px;
-        background: rgba(var(--autolister-arch-action-rgb, 20, 18, 45), 0.54);
-        backdrop-filter: blur(7px);
-        font-family: var(--autolister-font-ui, system-ui, sans-serif);
-        opacity: 0;
-        transition: opacity 180ms ease;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID},
-      #${BATCH_REVIEW_MODAL_ID} * {
-        box-sizing: border-box;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID}.is-visible {
-        opacity: 1;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID}.is-closing {
-        opacity: 0;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-card {
-        position: relative;
-        width: min(480px, calc(100vw - 32px));
-        overflow: hidden;
-        padding: 0 32px 28px;
-        border: 1px solid rgba(255, 255, 255, 0.88);
-        border-radius: 24px;
-        background: #ffffff;
-        color: var(--autolister-arch-action, #17162b);
-        box-shadow:
-          0 32px 90px rgba(var(--autolister-arch-action-rgb, 20, 18, 45), 0.32),
-          0 8px 26px rgba(var(--autolister-arch-action-rgb, 58, 49, 151), 0.18);
-        transform: translateY(12px) scale(0.97);
-        transition: transform 260ms cubic-bezier(.2, .9, .25, 1.15);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID}.is-visible .quickvint-batch-review-card {
-        transform: translateY(0) scale(1);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID}.is-closing .quickvint-batch-review-card {
-        transform: translateY(8px) scale(0.98);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-close {
-        position: absolute;
-        z-index: 2;
-        top: 14px;
-        right: 14px;
-        display: grid;
-        width: 36px;
-        height: 36px;
-        place-items: center;
-        padding: 0;
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        border-radius: 50%;
-        background: rgba(255, 255, 255, 0.12);
-        color: #ffffff;
-        font: 400 25px/1 var(--autolister-font-ui, system-ui, sans-serif);
-        cursor: pointer;
-        transition: background 160ms ease, transform 160ms ease;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-close:hover {
-        background: rgba(255, 255, 255, 0.22);
-        transform: rotate(4deg);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-visual {
-        position: relative;
-        height: 158px;
-        margin: 0 -32px 26px;
-        overflow: hidden;
-        background:
-          radial-gradient(circle at 18% 16%, rgba(189, 244, 220, 0.28), transparent 28%),
-          radial-gradient(circle at 82% 82%, rgba(var(--autolister-arch-line-rgb, 174, 165, 255), 0.34), transparent 32%),
-          linear-gradient(135deg, var(--autolister-arch-action, #282260) 0%, var(--autolister-arch-action, #5648d8) 58%, var(--autolister-arch-action, #7769f7) 100%);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-visual::before,
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-visual::after {
-        content: "";
-        position: absolute;
-        width: 5px;
-        height: 5px;
-        border-radius: 50%;
-        background: #bdf4dc;
-        box-shadow:
-          58px 22px 0 -1px #ffffff,
-          320px 18px 0 var(--autolister-arch-line, #d9d4ff),
-          372px 92px 0 -1px #ffffff,
-          28px 104px 0 var(--autolister-arch-line, #aaa1ff);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-visual::before {
-        top: 22px;
-        left: 28px;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-sheet {
-        position: absolute;
-        top: 31px;
-        left: 50%;
-        display: block;
-        width: 108px;
-        height: 92px;
-        padding: 20px 16px;
-        border: 1px solid rgba(255, 255, 255, 0.8);
-        border-radius: 14px;
-        background: #ffffff;
-        box-shadow: 0 18px 38px rgba(var(--autolister-arch-action-rgb, 15, 12, 48), 0.26);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-sheet i {
-        display: block;
-        width: 52px;
-        height: 7px;
-        margin-top: 10px;
-        border-radius: 999px;
-        background: var(--autolister-arch-tint, #e9e7f8);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-sheet i + i {
-        width: 72px;
-        background: var(--autolister-arch-tint, #f1f0f8);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .sheet-back {
-        transform: translateX(-94px) rotate(-12deg) scale(0.88);
-        opacity: 0.58;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID}.is-visible .sheet-back {
-        animation: quickvint-batch-sheet-back 520ms 80ms cubic-bezier(.2, .85, .25, 1.15) both;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .sheet-middle {
-        transform: translateX(-14px) rotate(10deg) scale(0.94);
-        opacity: 0.82;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID}.is-visible .sheet-middle {
-        animation: quickvint-batch-sheet-middle 540ms 140ms cubic-bezier(.2, .85, .25, 1.15) both;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .sheet-front {
-        transform: translateX(-54px) rotate(-1deg);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID}.is-visible .sheet-front {
-        animation: quickvint-batch-sheet-front 560ms 210ms cubic-bezier(.2, .9, .25, 1.2) both;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .sheet-front b {
-        display: grid;
-        width: 29px;
-        height: 29px;
-        place-items: center;
-        border-radius: 9px;
-        background: #bdf4dc;
-        color: #166a4a;
-        font-size: 16px;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID}.is-visible .sheet-front b {
-        animation: quickvint-batch-check-pop 420ms 540ms cubic-bezier(.2, .9, .25, 1.35) both;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .sheet-front i {
-        position: absolute;
-        top: 20px;
-        left: 55px;
-        width: 34px;
-        background: var(--autolister-arch-line, #dcd8ff);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .sheet-front i + i {
-        top: 39px;
-        width: 42px;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-kicker {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        margin-bottom: 11px;
-        color: var(--autolister-arch-action, #5548d5);
-        font-size: 12px;
-        font-weight: 800;
-        letter-spacing: 0.075em;
-        text-transform: uppercase;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-kicker span {
-        display: grid;
-        width: 20px;
-        height: 20px;
-        place-items: center;
-        border-radius: 50%;
-        background: #e0f8ed;
-        color: #147454;
-        font-size: 11px;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} h2 {
-        margin: 0 0 12px;
-        color: var(--autolister-arch-action, #17162b);
-        font-size: clamp(27px, 5vw, 34px);
-        font-weight: 850;
-        letter-spacing: -0.045em;
-        line-height: 1.05;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} p {
-        margin: 0;
-        color: #5f5c73;
-        font-size: 15px;
-        font-weight: 500;
-        line-height: 1.58;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-actions {
-        display: grid;
-        grid-template-columns: 1fr;
-        gap: 5px;
-        margin-top: 24px;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-primary,
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-secondary {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        border-radius: 13px;
-        font: inherit;
-        font-size: 14px;
-        font-weight: 800;
-        cursor: pointer;
-        transition: transform 160ms ease, box-shadow 160ms ease, background 160ms ease;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-primary {
-        position: relative;
-        min-height: 56px;
-        overflow: hidden;
-        padding: 0 20px;
-        border: 1px solid var(--autolister-arch-action, #29235c);
-        background: var(--autolister-arch-action, #29235c);
-        color: #ffffff;
-        font-size: 16px;
-        text-decoration: none;
-        box-shadow: 0 10px 24px rgba(var(--autolister-arch-action-rgb, 41, 35, 92), 0.22);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-primary::before {
-        content: "";
-        position: absolute;
-        inset: -30% auto -30% -45%;
-        width: 32%;
-        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.2), transparent);
-        transform: skewX(-20deg);
-        transition: left 520ms cubic-bezier(.2, .8, .2, 1);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-primary span {
-        position: relative;
-        z-index: 1;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-secondary {
-        min-height: 38px;
-        padding: 0 14px;
-        border: 0;
-        background: transparent;
-        color: #747086;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-primary:hover {
-        transform: translateY(-1px);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-primary:hover {
-        background: var(--autolister-arch-action, #332b70);
-        box-shadow: 0 13px 28px rgba(var(--autolister-arch-action-rgb, 41, 35, 92), 0.3);
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-primary:hover::before {
-        left: 115%;
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-secondary:hover {
-        background: transparent;
-        color: var(--autolister-arch-action, #29235c);
-        text-decoration: underline;
-        text-underline-offset: 3px;
-      }
-
-      @keyframes quickvint-batch-sheet-back {
-        from { opacity: 0; transform: translateX(-128px) translateY(18px) rotate(-22deg) scale(0.72); }
-        to { opacity: 0.58; transform: translateX(-94px) rotate(-12deg) scale(0.88); }
-      }
-
-      @keyframes quickvint-batch-sheet-middle {
-        from { opacity: 0; transform: translateX(22px) translateY(18px) rotate(20deg) scale(0.74); }
-        to { opacity: 0.82; transform: translateX(-14px) rotate(10deg) scale(0.94); }
-      }
-
-      @keyframes quickvint-batch-sheet-front {
-        from { opacity: 0; transform: translateX(-54px) translateY(24px) rotate(-1deg) scale(0.78); }
-        to { opacity: 1; transform: translateX(-54px) rotate(-1deg) scale(1); }
-      }
-
-      @keyframes quickvint-batch-check-pop {
-        from { opacity: 0; transform: scale(0.35) rotate(-18deg); }
-        to { opacity: 1; transform: scale(1) rotate(0); }
-      }
-
-      #${BATCH_REVIEW_MODAL_ID} :is(a, button):focus-visible {
-        outline: 3px solid rgba(var(--autolister-arch-action-rgb, 110, 97, 238), 0.28);
-        outline-offset: 3px;
-      }
-
-      @media (max-width: 520px) {
-        #${BATCH_REVIEW_MODAL_ID} {
-          align-items: end;
-          padding: 12px;
-        }
-
-        #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-card {
-          width: 100%;
-          padding-right: 24px;
-          padding-left: 24px;
-          border-radius: 22px;
-        }
-
-        #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-visual {
-          height: 138px;
-          margin-right: -24px;
-          margin-left: -24px;
-        }
-
-        #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-sheet {
-          top: 22px;
-        }
-
-        #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-actions {
-          grid-template-columns: 1fr;
-        }
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        #${BATCH_REVIEW_MODAL_ID},
-        #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-card,
-        #${BATCH_REVIEW_MODAL_ID} :is(a, button),
-        #${BATCH_REVIEW_MODAL_ID} .quickvint-batch-review-sheet,
-        #${BATCH_REVIEW_MODAL_ID} .sheet-front b {
-          animation: none !important;
-          transition: none !important;
-        }
       }
 
       #${LIMIT_FOLLOWUP_MODAL_ID} {
@@ -12617,6 +12159,38 @@
     return isListingEditPage() || getVisibleUploadedPhotoCount() > 0;
   }
 
+  function focusUploadDialog(modal) {
+    const title = modal.querySelector("h2, h3");
+    const trigger = document.getElementById(PHONE_BTN_ID);
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    title.id ||= modal.id + "-title";
+    modal.setAttribute("aria-labelledby", title.id);
+    title.tabIndex = -1;
+    title.style.outline = "none";
+    title.focus({ preventScroll: true });
+    modal.addEventListener("keydown", event => {
+      if (event.key === "Escape" && modal.id !== UPLOAD_CHOICE_MODAL_ID && !event.defaultPrevented) {
+        event.preventDefault();
+        modal.querySelector(".batch-close, .close-x")?.click();
+      }
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      const controls = [...modal.querySelectorAll("button, input, select, a[href], [tabindex]")].filter(
+        el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
+      const at = controls.indexOf(document.activeElement);
+      if (at === -1 || (event.shiftKey ? at === 0 : at === controls.length - 1)) {
+        event.preventDefault();
+        (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+      }
+    });
+    const removed = new MutationObserver(() => {
+      if (modal.isConnected) return;
+      removed.disconnect();
+      if (document.activeElement === document.body && trigger?.isConnected) trigger.focus({ preventScroll: true });
+    });
+    removed.observe(document.body, { childList: true });
+  }
+
   function closeUploadChoiceModal() {
     const modal = document.getElementById(UPLOAD_CHOICE_MODAL_ID);
     if (!modal) return;
@@ -12697,7 +12271,7 @@
       <div class="quickvint-upload-choice-card">
         <div class="quickvint-upload-choice-head">
           <h2 id="quickvint-upload-choice-title" class="quickvint-upload-choice-title">${escapeHtml(copy.title)}</h2>
-          <p class="quickvint-upload-choice-capacity">${available} listing${available === 1 ? "" : "s"} available</p>
+          <p class="quickvint-upload-choice-capacity">${uploadCopy(`${available} listing${available === 1 ? "" : "s"} available`, `${available} concept${available === 1 ? "" : "en"} beschikbaar`, `Dostępne oferty: ${available}`)}</p>
           <button type="button" class="quickvint-upload-choice-close" aria-label="${escapeHtml(copy.close)}">&times;</button>
         </div>
         <div class="quickvint-upload-choice-options">
@@ -12767,6 +12341,7 @@
     );
 
     document.body.appendChild(modal);
+    focusUploadDialog(modal);
   }
 
   function createPhoneButton() {
@@ -14026,6 +13601,7 @@
     }
 
     if (!generateBtn) return;
+    if (!listingToolsReadyTracked) void offerLastDraft().catch(() => {});
     maybeTrackListingToolsReady();
     const label = generateBtn.querySelector(".label");
     const icon = generateBtn.querySelector(".icon");
@@ -14448,44 +14024,6 @@
     });
   }
 
-  function stripEmojisFromText(text) {
-    return text
-      .replace(EMOJI_SEQUENCE_REGEX, "")
-      .replace(/[\uFE0E\uFE0F]/g, "")
-      .replace(/[ \t]{2,}/g, " ")
-      .replace(/[ \t]+\n/g, "\n")
-      .replace(/\n[ \t]+/g, "\n")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
-  }
-
-  function getEmojiRemoveChoice(descInput) {
-    return showFloatingPrompt({
-      type: "emoji_remove",
-      anchorInput: descInput,
-      title: "😊 Remove emojis?",
-      copy: "Remove emojis and turn them off.",
-      actions: [
-        { choice: "remove_emojis", label: "Remove emojis", primary: true },
-        { choice: "keep_emojis", label: "Keep emojis" },
-        { choice: "settings", label: "⚙️ Open Settings", fullWidth: true },
-      ],
-      onAction: async (choice, finish, event) => {
-        if (choice === "settings") {
-          event.preventDefault();
-          await chrome.storage.local.set({
-            [OPEN_SETTINGS_ON_NEXT_POPUP_KEY]: Date.now(),
-          });
-          await openSignInPopup("emoji_settings_prompt", {
-            requestedPanel: "settings",
-          });
-          return false;
-        }
-        return true;
-      },
-    });
-  }
-
   function applyGeneratedDescription(descInput, generatedDescription) {
     setDescriptionValue(descInput, generatedDescription);
   }
@@ -14630,41 +14168,6 @@
           node === document.querySelector(SELECTORS.description)) record("description", normalizeTrackedOutputText(node.value));
     };
     return trackAppliedField;
-  }
-
-  async function maybeShowEmojiRetryPrompt(descInput, tracker) {
-    if (pendingGenerationOffer || activeFloatingPromptType) return;
-
-    const handledKey = await getPerUserStorageKey(EMOJI_RETRY_PROMPT_HANDLED_KEY);
-    const { [handledKey]: handled } =
-      await chrome.storage.local.get(handledKey);
-    if (handled) return;
-    EMOJI_SEQUENCE_REGEX.lastIndex = 0;
-    if (!EMOJI_SEQUENCE_REGEX.test(descInput.value || "")) return;
-    EMOJI_SEQUENCE_REGEX.lastIndex = 0;
-
-    const choice = await getEmojiRemoveChoice(descInput);
-    await chrome.storage.local.set({ [handledKey]: true });
-
-    if (choice !== "remove_emojis") {
-      trackGrowthEvent("emoji_remove_prompt_kept", {
-        source: "listing_tools",
-      });
-      return;
-    }
-
-    await chrome.storage.local.set({ useEmojis: false });
-    setEmojiToggleState(false);
-    const originalDescription = descInput.value || "";
-    const strippedDescription = stripEmojisFromText(originalDescription);
-    if (strippedDescription !== originalDescription) {
-      setDescriptionValue(descInput, strippedDescription);
-      tracker?.sellerChangedDescription(descInput);
-    }
-    trackGrowthEvent("emoji_remove_prompt_accepted", {
-      source: "listing_tools",
-      changed: strippedDescription !== originalDescription,
-    });
   }
 
   function getPromptAnchorInput() {
@@ -15193,17 +14696,16 @@
       <div class="modal-content">
         <button class="close-x" aria-label="Close">&times;</button>
         <div class="modal-header">
-          <h3>📱 Upload from Phone</h3>
-          <span class="feature-pill">NEW · Free to test</span>
+          <h3>${uploadCopy("📱 Upload from Phone", "Foto’s vanaf je telefoon", "Zdjęcia z telefonu")}</h3>
         </div>
-        <p class="subtitle">Scan with your camera app</p>
+        <p class="subtitle">${uploadCopy("Scan with your camera app", "Scan met je camera", "Zeskanuj aparatem")}</p>
         <div class="qr-container">
           <img id="qr-code" data-upload-url="${uploadUrl}" src="${qrDataUrl}" alt="QR Code" />
         </div>
-        <p class="instruction">Expires after 1 hour idle.</p>
+        <p class="instruction">${uploadCopy("Expires after 1 hour idle.", "Verloopt na een uur inactiviteit.", "Wygasa po godzinie bezczynności.")}</p>
         <div class="phone-previews" aria-live="polite">
           <div class="preview-header">
-            <span>Photos</span>
+            <span>${uploadCopy("Photos", "Foto’s", "Zdjęcia")}</span>
             <span class="preview-extra"></span>
           </div>
           <div class="preview-grid">
@@ -15215,7 +14717,7 @@
         </div>
         <div class="language-selector">
           <div class="language-select-wrapper">
-            <span class="language-select-label">Title</span>
+            <span class="language-select-label">${uploadCopy("Title", "Titel", "Tytuł")}</span>
             <img
               class="modal-flag-icon modal-title-flag-icon"
               src="https://flagcdn.com/w40/${selectedTitleLanguageOption.flag}.png"
@@ -15226,7 +14728,7 @@
             </select>
           </div>
           <div class="language-select-wrapper">
-            <span class="language-select-label">Description</span>
+            <span class="language-select-label">${uploadCopy("Description", "Beschrijving", "Opis")}</span>
             <img
               class="modal-flag-icon modal-description-flag-icon"
               src="https://flagcdn.com/w40/${selectedDescriptionLanguageOption.flag}.png"
@@ -15237,23 +14739,21 @@
             </select>
           </div>
         </div>
-        <div class="status waiting">Waiting for photos from your phone...</div>
+        <div class="status waiting">${uploadCopy("Waiting for photos from your phone...", "Wachten op foto’s van je telefoon…", "Czekamy na zdjęcia z telefonu…")}</div>
         <div class="modal-buttons">
-          <button class="close-btn">Done</button>
+          <button class="close-btn">${uploadCopy("Close", "Sluiten", "Zamknij")}</button>
           <button class="generate-btn quickvint-generation-action">
             <span class="icon" style="width: 14px; height: 14px; display: inline-block;">${WAND_ICON_SVG}</span>
             ${mirageLoaderSvg("quickvint-mirage-phone")}
-            <span class="label">Done + Generate</span>
+            <span class="label">${uploadCopy("Generate", "Genereren", "Generuj")}</span>
           </button>
-        </div>
-        <div class="disclaimer">
-          <strong>Note:</strong> This feature will soon be available exclusively to Pro & Business plans.
         </div>
       </div>
     `;
 
     if (!phoneScopeIsCurrent(sessionId)) return;
     document.body.appendChild(modal);
+    focusUploadDialog(modal);
 
     // Setup language selectors
     const setupModalLanguageSelect = (selector, flagSelector, storageKey) => {
@@ -15787,7 +15287,7 @@
           // No files yet, show waiting message
           if (statusEl && remoteFiles.length === 0) {
             statusEl.className = "status waiting";
-            statusEl.textContent = "Waiting for photos from your phone...";
+            statusEl.textContent = uploadCopy("Waiting for photos from your phone...", "Wachten op foto’s van je telefoon…", "Czekamy na zdjęcia z telefonu…");
           } else if (statusEl) {
             updatePhoneUploadStatus(statusEl, initialImageCount);
           }
@@ -15990,6 +15490,7 @@
       if (uploadSource === 'model_generated') return false;
       throw error;
     }
+    if (uploadSource === "phone_upload_single") observeSingleUpload(fileInput);
     if (batchTask && (uploadSource === "phone_upload_batch" || uploadSource === "model_generated")) {
       batchTask.photoRevision = originalPhotoRevision;
       try { batchTask.receipts = globalThis.AutoListerBatchPhotos?.watch(fileInput, files); }
@@ -16206,14 +15707,13 @@
     if (capturedReadyCount > 0) {
       trackPhoneUploadReady("status");
       statusEl.classList.add("ready");
-      statusEl.textContent = `${capturedReadyCount} photo${
-        capturedReadyCount !== 1 ? "s" : ""
-      } ready to generate.`;
+      statusEl.textContent = uploadCopy(`${photoTotal(capturedReadyCount)} ready to generate.`,
+        `${photoTotal(capturedReadyCount)} ontvangen.`, `Odebrano zdjęcia: ${capturedReadyCount}.`);
     } else if (expectedCount > 0) {
       statusEl.innerHTML = `Receiving <span class="status-count">${Math.min(sentCount, expectedCount)}/${expectedCount}</span>`;
     } else if (sentCount === 0) {
       statusEl.className = "status waiting";
-      statusEl.textContent = "Waiting for photos from your phone...";
+      statusEl.textContent = uploadCopy("Waiting for photos from your phone...", "Wachten op foto’s van je telefoon…", "Czekamy na zdjęcia z telefonu…");
     } else {
       statusEl.textContent = "Receiving...";
     }
@@ -16531,7 +16031,7 @@
         <div class="batch-topbar">
           <div class="batch-heading">
             <div class="batch-title-row">
-              <h3 id="quickvint-batch-title" class="batch-title">Batch upload</h3>
+              <h3 id="quickvint-batch-title" class="batch-title">${uploadCopy("Batch upload", "Meerdere items", "Wiele przedmiotów")}</h3>
             </div>
             <p class="batch-subtitle" hidden></p>
           </div>
@@ -16542,6 +16042,7 @@
     `;
 
     document.body.appendChild(modal);
+    focusUploadDialog(modal);
     modal.querySelector(".batch-close")?.addEventListener("click", () => {
       requestCloseBatchModal({ cleanup: true });
     });
@@ -16566,7 +16067,7 @@
     document.getElementById(BATCH_MODAL_ID)?.classList.remove("organizing", "generating");
     const titleEl = document.querySelector(`#${BATCH_MODAL_ID} .batch-title`);
     const subtitleEl = document.querySelector(`#${BATCH_MODAL_ID} .batch-subtitle`);
-    if (titleEl) titleEl.textContent = "Batch upload";
+    if (titleEl) titleEl.textContent = uploadCopy("Batch upload", "Meerdere items", "Wiele przedmiotów");
     if (subtitleEl) {
       subtitleEl.hidden = true;
       subtitleEl.textContent = "";
@@ -16586,27 +16087,27 @@
     body.innerHTML = `
       <div class="batch-source-grid">
         <section class="batch-source-panel batch-source-phone batch-wait-panel">
-          <div class="batch-source-kicker">From your phone</div>
+          <div class="batch-source-kicker">${uploadCopy("From your phone", "Vanaf je telefoon", "Z telefonu")}</div>
           <div class="batch-source-phone-content">
             <div class="batch-qr">
               <img src="${qrDataUrl}" data-upload-url="${uploadUrl}" alt="Batch upload QR Code" />
             </div>
             <div class="batch-source-copy">
-              <div class="batch-wait-title">Scan QR code</div>
-              <div class="batch-wait-copy">Expires after 1 hour idle.</div>
+              <div class="batch-wait-title">${uploadCopy("Scan QR code", "Scan de QR-code", "Zeskanuj kod QR")}</div>
+              <div class="batch-wait-copy">${uploadCopy("Expires after 1 hour idle.", "Verloopt na een uur inactiviteit.", "Wygasa po godzinie bezczynności.")}</div>
             </div>
           </div>
         </section>
         <section class="batch-source-panel batch-source-computer">
-          <div class="batch-source-kicker">From this computer</div>
+          <div class="batch-source-kicker">${uploadCopy("From this computer", "Vanaf deze computer", "Z tego komputera")}</div>
           <label class="batch-computer-dropzone">
             <input class="batch-computer-files-input" type="file" accept="image/*" multiple />
             <span class="batch-computer-icon" aria-hidden="true">${BATCH_ICON_SVG}</span>
-            <strong>Drop photos or a folder</strong>
+            <strong>${uploadCopy("Drop photos or a folder", "Sleep foto’s of een map hierheen", "Upuść zdjęcia lub folder")}</strong>
           </label>
           <div class="batch-computer-actions">
-            <button type="button" class="primary batch-choose-files">Choose photos</button>
-            <button type="button" class="batch-choose-folder">Choose folder</button>
+            <button type="button" class="primary batch-choose-files">${uploadCopy("Choose photos", "Foto’s kiezen", "Wybierz zdjęcia")}</button>
+            <button type="button" class="batch-choose-folder">${uploadCopy("Choose folder", "Map kiezen", "Wybierz folder")}</button>
             <input class="batch-computer-folder-input" type="file" accept="image/*" webkitdirectory multiple hidden />
           </div>
         </section>
@@ -17024,7 +16525,7 @@
     } else if (batchExpectedCount) {
       title.textContent = `Receiving 0 of ${batchExpectedCount} photos`;
     } else {
-      title.textContent = "Scan QR code";
+      title.textContent = uploadCopy("Scan QR code", "Scan de QR-code", "Zeskanuj kod QR");
     }
     if (countChanged) {
       const countEl = title.querySelector(".batch-count-number");
@@ -17042,7 +16543,7 @@
           : "Keep the phone page open."
         : batchExpectedCount
           ? "Keep the phone page open."
-          : "Expires after 1 hour idle.";
+          : uploadCopy("Expires after 1 hour idle.", "Verloopt na een uur inactiviteit.", "Wygasa po godzinie bezczynności.");
 
     if (groupButton) {
       groupButton.disabled = !batchIsComplete || receivedCount === 0;
@@ -17202,6 +16703,12 @@
     photo.classList.toggle("marked", marked);
     photo.classList.toggle("tap-target", Boolean(onClick) && !marked);
     if (onClick) {
+      const select = document.createElement("button");
+      select.type = "button";
+      select.className = "batch-select-photo";
+      select.setAttribute("aria-label", `Select photo ${index + 1}`);
+      select.setAttribute("aria-pressed", String(selected));
+      photo.appendChild(select);
       photo.addEventListener("click", onClick);
     }
     const img = document.createElement("img");
@@ -17260,7 +16767,7 @@
     modal?.classList.add("organizing");
     const titleEl = document.querySelector(`#${BATCH_MODAL_ID} .batch-title`);
     const subtitleEl = document.querySelector(`#${BATCH_MODAL_ID} .batch-subtitle`);
-    if (titleEl) titleEl.textContent = "Organize items";
+    if (titleEl) titleEl.textContent = uploadCopy("Organize items", "Items groeperen", "Grupowanie przedmiotów");
     if (subtitleEl) {
       subtitleEl.hidden = true;
       subtitleEl.textContent = "";
@@ -17273,7 +16780,7 @@
           <div class="organize-status-row" aria-live="polite">
             <div class="organize-nav">
               <button type="button" class="organize-jump-to-photos" aria-controls="quickvint-batch-gallery-section"><span class="organize-photos-label"></span>${BATCH_ARROW_UP_SVG}</button>
-              <button type="button" class="organize-jump-to-groups" aria-controls="quickvint-batch-groups-section" hidden><span>Items</span><span class="organize-items-count"></span>${BATCH_ARROW_DOWN_SVG}</button>
+              <button type="button" class="organize-jump-to-groups" aria-controls="quickvint-batch-groups-section" hidden><span>${uploadCopy("Items", "Items", "Przedmioty")}</span><span class="organize-items-count"></span>${BATCH_ARROW_DOWN_SVG}</button>
             </div>
             <div class="organize-progress" aria-hidden="true">
               <span class="organize-progress-done"></span>
@@ -17288,8 +16795,8 @@
         <section class="batch-gallery-section" id="quickvint-batch-gallery-section" aria-labelledby="quickvint-batch-gallery-title">
           <div class="batch-section-head">
             <div>
-              <h3 class="batch-section-title" id="quickvint-batch-gallery-title">Photos to group</h3>
-              <p class="batch-section-copy">Select every photo for one item.</p>
+              <h3 class="batch-section-title" id="quickvint-batch-gallery-title">${uploadCopy("Photos to group", "Foto’s om te groeperen", "Zdjęcia do pogrupowania")}</h3>
+              <p class="batch-section-copy">${uploadCopy("Select every photo for one item.", "Kies alle foto’s van één item.", "Wybierz wszystkie zdjęcia jednego przedmiotu.")}</p>
             </div>
             <span class="batch-gallery-count" aria-live="polite"></span>
           </div>
@@ -17301,14 +16808,14 @@
         <section class="batch-groups-section" id="quickvint-batch-groups-section" aria-labelledby="quickvint-batch-groups-title">
           <div class="batch-summary-head">
             <div class="batch-summary-title-row">
-              <h3 class="batch-section-title" id="quickvint-batch-groups-title">Items</h3>
+              <h3 class="batch-section-title" id="quickvint-batch-groups-title">${uploadCopy("Items", "Items", "Przedmioty")}</h3>
               <span class="batch-summary-count" aria-live="polite"></span>
             </div>
             <div class="batch-summary-actions">
-              <button type="button" class="batch-summary-reset batch-reset-groups is-hidden" hidden aria-hidden="true">Reset</button>
+              <button type="button" class="batch-summary-reset batch-reset-groups is-hidden" hidden aria-hidden="true">${uploadCopy("Reset", "Opnieuw", "Od nowa")}</button>
             </div>
           </div>
-          <div class="batch-groups-empty">No items grouped yet.</div>
+          <div class="batch-groups-empty">${uploadCopy("No items grouped yet.", "Nog geen items gegroepeerd.", "Nie ma jeszcze grup.")}</div>
           <div class="batch-capacity-note">Checking availability...</div>
           <div class="batch-groups" aria-live="polite"></div>
         </section>
@@ -17316,7 +16823,7 @@
       <div class="batch-actions">
         <button type="button" class="batch-selection-count"><span class="batch-selection-label"></span>${BATCH_ARROW_UP_SVG}</button>
         <div class="batch-secondary-actions is-hidden" hidden>
-          <button type="button" class="footer-control batch-clear-selection is-hidden" hidden aria-hidden="true">Clear</button>
+          <button type="button" class="footer-control batch-clear-selection is-hidden" hidden aria-hidden="true">${uploadCopy("Clear", "Wissen", "Wyczyść")}</button>
         </div>
         <button type="button" class="primary footer-control batch-mark-group is-hidden" disabled hidden aria-hidden="true">Group photos</button>
         <button type="button" class="primary footer-control batch-start quickvint-generation-action is-hidden" hidden aria-hidden="true">${mirageLoaderSvg("quickvint-mirage-batch")}<span class="label"></span></button>
@@ -17394,7 +16901,7 @@
         badgeText: `#${index + 1}`,
         marked: markedKeys.has(key),
         selected: batchSelectedPhotoKeys.has(key),
-        onClick: () => toggleBatchPhotoSelection(key),
+        onClick: event => toggleBatchPhotoSelection(key, event.shiftKey),
         onDiscard: () => discardBatchPhoto(key),
       });
       batchPhotoTileByKey.set(key, tile.querySelector(".batch-photo"));
@@ -17426,7 +16933,7 @@
           badgeText: `#${index + 1}`,
           marked: markedKeys.has(key),
           selected: batchSelectedPhotoKeys.has(key),
-          onClick: () => toggleBatchPhotoSelection(key),
+          onClick: event => toggleBatchPhotoSelection(key, event.shiftKey),
           onDiscard: () => discardBatchPhoto(key),
         },
       );
@@ -17445,14 +16952,24 @@
     return batchMarkedGroups.some((group) => group.keys.includes(key));
   }
 
-  function toggleBatchPhotoSelection(key) {
+  let batchSelectionAnchor;
+  function toggleBatchPhotoSelection(key, range) {
     if (!key || isBatchPhotoMarked(key)) return;
-    if (batchSelectedPhotoKeys.has(key)) {
-      batchSelectedPhotoKeys.delete(key);
+    const anchor = batchSelectedPhotoKeys.has(batchSelectionAnchor) ? getBatchFileIndexByKey(batchSelectionAnchor) : -1;
+    const end = getBatchFileIndexByKey(key);
+    if (range && anchor >= 0) {
+      for (let i = Math.min(anchor, end); i <= Math.max(anchor, end); ++i) {
+        const next = getPhoneUploadFileKey(batchRemoteFiles[i]);
+        if (isBatchPhotoMarked(next)) continue;
+        batchSelectedPhotoKeys.add(next);
+        updateBatchPhotoSelectionTile(next);
+      }
     } else {
-      batchSelectedPhotoKeys.add(key);
+      if (batchSelectedPhotoKeys.has(key)) batchSelectedPhotoKeys.delete(key);
+      else batchSelectedPhotoKeys.add(key);
+      updateBatchPhotoSelectionTile(key);
     }
-    updateBatchPhotoSelectionTile(key);
+    batchSelectionAnchor = key;
     updateBatchGroupingControls();
   }
 
@@ -17490,6 +17007,7 @@
 
     const selected = batchSelectedPhotoKeys.has(key);
     photo.classList.toggle("selected", selected);
+    photo.querySelector(".batch-select-photo")?.setAttribute("aria-pressed", String(batchSelectedPhotoKeys.has(key)));
     const check = photo.querySelector(".batch-select-check");
     if (check) check.textContent = selected ? "✓" : "";
   }
@@ -17501,6 +17019,7 @@
     const marked = markedKeys.has(key);
     photo.classList.toggle("marked", marked);
     photo.classList.toggle("selected", batchSelectedPhotoKeys.has(key));
+    photo.querySelector(".batch-select-photo")?.setAttribute("aria-pressed", String(batchSelectedPhotoKeys.has(key)));
     const check = photo.querySelector(".batch-select-check");
     if (check) check.textContent = batchSelectedPhotoKeys.has(key) ? "✓" : "";
     const badge = photo.querySelector(".batch-photo-badge");
@@ -17623,9 +17142,11 @@
     });
   }
 
-  function getBatchCapacityDiscardMessage(available, total) {
+  function getBatchCapacityMessage(available, total) {
     const remaining = total - available;
-    return `You can generate ${available} of ${total} listings. Only the first ${available} will be generated. The remaining ${remaining} group${remaining === 1 ? "" : "s"} will not be saved.`;
+    if (globalThis.AutoListerModelCopy?.getLocale?.() === "nl") return `Maak nu ${available} van de ${total} concepten. De overige groepen blijven bewaard.`;
+    if (batchUsesPolish()) return `Teraz możesz utworzyć ${available} z ${total} ofert. Pozostałe grupy zachowamy do wznowienia.`;
+    return `Generate ${available} of ${total} now. ${remaining === 1 ? "The remaining group" : `The other ${remaining} groups`} will stay in this batch.`;
   }
 
   function updateBatchGroupingControls() {
@@ -17694,8 +17215,8 @@
       const directionIcon = jumpToPhotos.querySelector(".batch-direction-icon");
       if (photosLabel) {
         photosLabel.textContent = remainingCount === 0
-          ? "All photos grouped"
-          : `${remainingCount} photo${remainingCount === 1 ? "" : "s"} remaining`;
+          ? uploadCopy("All photos grouped", "Alle foto’s gegroepeerd", "Wszystkie zdjęcia pogrupowane")
+          : uploadCopy(`${photoTotal(remainingCount)} remaining`, `Nog ${photoTotal(remainingCount)}`, `Pozostało: ${remainingCount}`);
       }
       if (directionIcon) directionIcon.hidden = remainingCount === 0;
     }
@@ -17712,22 +17233,22 @@
       const directionIcon = selectionCount.querySelector(".batch-direction-icon");
       if (selectionLabel) {
         selectionLabel.textContent = selectedCount
-          ? `${selectedCount} selected`
+          ? uploadCopy(`${selectedCount} selected`, `${selectedCount} geselecteerd`, `Wybrano: ${selectedCount}`)
           : !batchRemoteFiles.length
             ? "No photos left in this batch"
             : remainingCount
-              ? "Select photos for one item"
-              : "Ready to generate";
+              ? uploadCopy("Select photos for one item", "Kies foto’s van één item", "Wybierz zdjęcia jednego przedmiotu")
+              : uploadCopy("Ready to generate", "Klaar om te genereren", "Gotowe do utworzenia");
       }
       if (directionIcon) directionIcon.hidden = remainingCount === 0;
       selectionCount.disabled = remainingCount === 0;
       setBatchControlHidden(selectionCount, footerState === "ready");
     }
     if (review) {
-      review.classList.toggle("is-all-grouped", remainingCount === 0);
+      review.classList.toggle("is-all-grouped", remainingCount === 0 && groups.length > 0);
     }
     if (galleryCount) {
-      galleryCount.textContent = `${remainingCount} photo${remainingCount === 1 ? "" : "s"}`;
+      galleryCount.textContent = photoTotal(remainingCount);
     }
     if (galleryEmpty) {
       galleryEmpty.hidden = remainingCount > 0;
@@ -17775,7 +17296,7 @@
           capacityNote.classList.remove("is-hidden");
           capacityNote.classList.add("warning");
           capacityNote.setAttribute("aria-hidden", "false");
-          capacityNote.textContent = getBatchCapacityDiscardMessage(
+          capacityNote.textContent = getBatchCapacityMessage(
             available,
             groups.length,
           );
@@ -17784,6 +17305,12 @@
           capacityNote.setAttribute("aria-hidden", "true");
         }
       }
+    }
+    if (capacityNote && listingModelEnabled !== false && (selectedCount > 18 || groups.some(group => group.length > 18)) &&
+        capacityNote.classList.contains("is-hidden")) {
+      capacityNote.classList.remove("is-hidden");
+      capacityNote.setAttribute("aria-hidden", "false");
+      capacityNote.textContent = uploadCopy("Model photos need two free slots. Choose up to 18 originals to include them.", "Kies maximaal 18 foto’s om ruimte te laten voor twee modelfoto’s.", "Aby dodać zdjęcia modelki, wybierz do 18 zdjęć.");
     }
     if (clearButton) {
       setBatchControlHidden(clearButton, selectedCount === 0);
@@ -17798,11 +17325,13 @@
       );
     }
     if (markButton) {
-      markButton.textContent = `Group ${selectedCount} photo${selectedCount === 1 ? "" : "s"}`;
-      markButton.disabled = selectedCount === 0;
+      markButton.textContent = uploadCopy(`Group ${photoTotal(selectedCount)}`, `Groepeer ${photoTotal(selectedCount)}`, `Grupuj (${selectedCount})`);
+      if (selectedCount > 20) markButton.textContent = uploadCopy("Choose up to 20 photos", "Kies maximaal 20 foto’s", "Maksymalnie 20 zdjęć");
+      markButton.disabled = selectedCount === 0 || selectedCount > 20;
       setBatchControlHidden(markButton, selectedCount === 0);
     }
     if (startButton) {
+      const retryCapacity = batchGenerationCapacity?.reason === "service_unavailable";
       const available = batchGenerationCapacity
         ? Math.max(0, Math.floor(Number(batchGenerationCapacity.available || 0)))
         : null;
@@ -17810,18 +17339,19 @@
         available === null ? groups.length : Math.min(groups.length, available);
       const startLabel = startButton.querySelector(".label");
       if (startLabel) startLabel.textContent = !batchIsComplete
-        ? "Adding photos…"
+        ? uploadCopy("Adding photos…", "Foto’s toevoegen…", "Dodawanie zdjęć…")
         : batchCapacityLoading
           ? "Checking availability..."
+          : retryCapacity ? uploadCopy("Check again", "Opnieuw controleren", "Sprawdź ponownie")
           : available !== null && groups.length > 0 && available < groups.length && available > 0
-            ? `Generate first ${available} of ${groups.length}`
-            : `Generate ${effectiveCount} listing${effectiveCount === 1 ? "" : "s"}`;
+            ? uploadCopy(`Generate first ${available} of ${groups.length}`, `Maak de eerste ${available} van ${groups.length}`, `Utwórz pierwsze ${available} z ${groups.length}`)
+            : uploadCopy(`Generate ${effectiveCount} listing${effectiveCount === 1 ? "" : "s"}`, `Maak ${effectiveCount} concept${effectiveCount === 1 ? "" : "en"}`, `Utwórz oferty (${effectiveCount})`);
       startButton.disabled =
         !batchIsComplete ||
         batchCapacityLoading ||
         groups.length === 0 ||
         remainingCount > 0 ||
-        (available !== null && effectiveCount <= 0);
+        (!retryCapacity && available !== null && effectiveCount <= 0);
       setBatchControlHidden(
         startButton,
         selectedCount > 0 || groups.length === 0 || remainingCount > 0,
@@ -17834,7 +17364,7 @@
     const keys = Array.from(batchSelectedPhotoKeys)
       .filter((key) => !markedKeys.has(key))
       .sort((a, b) => getBatchFileIndexByKey(a) - getBatchFileIndexByKey(b));
-    if (!keys.length) return;
+    if (!keys.length || keys.length > 20) return;
 
     const beforePositions = measureBatchGalleryPositions();
     steadyBatchReviewLayout();
@@ -17878,8 +17408,8 @@
     row.innerHTML = `
       <div class="batch-item-card-head">
         <div>
-          <div class="batch-item-title">Item #${groupIndex + 1}</div>
-          <span class="batch-item-count">${photos.length} photo${photos.length === 1 ? "" : "s"}</span>
+          <div class="batch-item-title">${batchUsesPolish() ? "Przedmiot" : "Item"} #${groupIndex + 1}</div>
+          <span class="batch-item-count">${photoTotal(photos.length)}</span>
         </div>
         <button type="button" class="batch-ungroup" aria-label="Ungroup item ${groupIndex + 1}" title="Ungroup">↶</button>
       </div>
@@ -17981,6 +17511,10 @@
   }
 
   async function showBatchCapacityBlocked(capacity = {}) {
+    if (capacity.reason === "service_unavailable" || capacity.reason === "auth_required") {
+      showToast(capacity.message || "Could not check availability. Try again.", "error");
+      return;
+    }
     const pricingUrl = await getPricingUrl();
     const limitMessage = buildLimitMessage({
       code: capacity.reason,
@@ -18263,8 +17797,8 @@
       }
     }
 
-    let groupsWithKeys = getBatchGroupsWithKeys();
-    let groups = groupsWithKeys.map((group) => group.map(({ file }) => file));
+    const groupsWithKeys = getBatchGroupsWithKeys();
+    const groups = groupsWithKeys.map((group) => group.map(({ file }) => file));
     if (!groups.length) {
       trackGrowthEvent("batch_start_blocked", { reason: "no_groups" });
       showToast("Add at least one photo before starting batch generation.", "error");
@@ -18281,6 +17815,10 @@
       return;
     }
 
+    if (batchGenerationCapacity?.reason === "service_unavailable") {
+      await refreshBatchGenerationCapacity();
+      return;
+    }
     const restoreStartButton = setActionButtonLoading(startButton, "Starting");
 
     let capacity;
@@ -18307,19 +17845,13 @@
 
     if (available < groups.length) {
       const confirmed = window.confirm(
-        getBatchCapacityDiscardMessage(available, groups.length),
+        getBatchCapacityMessage(available, groups.length),
       );
       if (!confirmed) {
         restoreStartButton();
         return;
       }
 
-      groupsWithKeys = groupsWithKeys.slice(0, available);
-      groups = groups.slice(0, available);
-      showToast(
-        `Generating first ${available} listing${available === 1 ? "" : "s"}.`,
-        "info",
-      );
     }
 
     if (!batchIsComplete) {
@@ -18403,27 +17935,19 @@
         });
       });
     }
-    if (response?.ok && response.limited) {
-      const startedCount = Math.max(
-        0,
-        Math.floor(Number(response.startedCount || 0)),
-      );
-      if (startedCount > 0 && startedCount < groups.length) {
-        batchProgressGroups = groupsWithKeys.slice(0, startedCount);
-        renderBatchProgress({
-          status: "queued",
-          current: 0,
-          total: startedCount,
-          message: `Generating first ${startedCount} listing${
-            startedCount === 1 ? "" : "s"
-          }.`,
-        });
-      }
-    }
   }
 
   function isBatchProgressActive(status) {
     return !["done", "failed", "paused", "expired"].includes(status);
+  }
+
+  function uploadCopy(en, nl, pl = en) {
+    const locale = globalThis.AutoListerModelCopy?.getLocale?.();
+    return locale === "nl" ? nl : locale === "pl" ? pl : en;
+  }
+
+  function photoTotal(n) {
+    return uploadCopy(`${n} photo${n === 1 ? "" : "s"}`, `${n} foto${n === 1 ? "" : "'s"}`, `Zdjęcia: ${n}`);
   }
 
   function batchUsesPolish() {
@@ -18431,9 +17955,19 @@
   }
 
   function getBatchProgressCopy({ status, current = 0, total = 0, message = "", delayMs = 0 }) {
+    if (globalThis.AutoListerModelCopy?.getLocale?.() === "nl") {
+      if (message?.startsWith("Vinted could not upload")) return "Vinted kon de foto’s niet uploaden.";
+      if (message?.startsWith("Vinted hasn't confirmed")) return "Vinted heeft nog niet alle foto’s bevestigd.";
+      if (message?.startsWith("Vinted is limiting")) return "Vinted beperkt uploads. Probeer het over een paar minuten opnieuw.";
+      if (message?.startsWith("Batch stopped.")) return "Gestopt. Je foto’s zijn bewaard.";
+      if (!message) return ({ opening_tab: "Tabblad openen…", tab_ready: "Foto’s toevoegen…",
+        generating: `Item ${current} van ${total} voorbereiden…`, item_done: "Tekst klaar", waiting: "Volgend item voorbereiden…",
+        queued: "Items voorbereiden…" })[status] || "Items controleren";
+    }
     if (status === "paused" && batchUsesPolish()) {
       if (message?.startsWith("Vinted could not upload")) return "Vinted nie przyjął zdjęć. Zachowaliśmy je.";
       if (message?.startsWith("Vinted hasn't confirmed")) return "Vinted nie potwierdził wszystkich zdjęć.";
+      if (message?.startsWith("Vinted is limiting")) return "Vinted ogranicza przesyłanie zdjęć. Wznów za kilka minut.";
       if (message?.startsWith("Batch stopped.")) return "Zdjęcia są zapisane.";
       if (message?.startsWith("The listing tab was closed.")) return "Zamknięto kartę oferty. Zdjęcia są zapisane.";
     }
@@ -18475,27 +18009,6 @@
     }
   }
 
-  function getBatchProgressPercent(status, current, total) {
-    if (!total) return 0;
-    if (status === "done") return 100;
-    if (["failed", "paused", "expired"].includes(status)) {
-      return Math.max(0, Math.min(100, Math.round(((current || 0) / total) * 100)));
-    }
-
-    const currentIndex = Math.max(0, current - 1);
-    const phaseWeight =
-      status === "opening_tab"
-        ? 0.12
-        : status === "tab_ready"
-          ? 0.28
-          : status === "generating"
-            ? 0.64
-            : status === "item_done" || status === "waiting"
-              ? 1
-              : 0;
-    return Math.max(0, Math.min(99, Math.round(((currentIndex + phaseWeight) / total) * 100)));
-  }
-
   function getBatchItemState(status, itemNumber, current) {
     if (status === "done") return "done";
     if (status === "paused" || status === "expired") {
@@ -18522,6 +18035,8 @@
       if (state === "failed") return "Zatrzymano";
       return state === "active" ? "W trakcie" : "W kolejce";
     }
+    if (globalThis.AutoListerModelCopy?.getLocale?.() === "nl")
+      return { done: "Klaar", failed: "Gestopt", active: "Bezig", pending: "In de wachtrij" }[state];
     if (state === "done") return status === "done" ? "Ready" : "Text ready";
     if (state === "failed") return "Stopped";
     if (state === "active") {
@@ -18572,6 +18087,7 @@
     reason,
     createdAt,
     diagnostics: observation = {},
+    readyItems, deferredItems = [],
   }) {
     const body = getBatchBody();
 
@@ -18618,10 +18134,11 @@
     const expired = status === "expired";
     const discardPending = reason === "discard_pending";
     const polish = batchUsesPolish();
-    if (titleEl) titleEl.textContent = discardPending ? "Discard not finished" : paused ? (polish ? "Oferty wstrzymane" : "Batch paused") : expired ? (polish ? "Zdjęcia wygasły" : "Batch expired") : status === "done" ? (polish ? "Oferty gotowe" : "Listings ready") : (polish ? "Przygotowywanie ofert" : "Generating listings");
+    if (titleEl) titleEl.textContent = discardPending ? "Discard not finished" : paused ? (uploadCopy("Batch paused", "Groep gepauzeerd", "Oferty wstrzymane")) : expired ? (uploadCopy("Batch expired", "Foto’s verlopen", "Zdjęcia wygasły")) : status === "done" ? (uploadCopy("Drafts ready to review", "Concepten ter controle", "Oferty do sprawdzenia")) : (uploadCopy("Generating listings", "Concepten maken", "Przygotowywanie ofert"));
+    const ready = readyItems?.length ?? getBatchReadyCount(status, current);
     if (subtitleEl) {
       subtitleEl.hidden = discardPending;
-      subtitleEl.textContent = `${getBatchReadyCount(status, current)}/${total} ${polish ? "gotowe" : "ready"}`;
+      subtitleEl.textContent = `${ready}/${total} ${uploadCopy("ready", "klaar", "gotowe")}`;
     }
 
     const groups = batchProgressGroups.length
@@ -18629,9 +18146,7 @@
       : getBatchGroupsWithKeys();
     const waitingForCurrentItem = status === "waiting" &&
       ["network_wait", "photo_download_wait", "generation_pending", "host_fields_hidden"].includes(reason);
-    const progressPercent = waitingForCurrentItem
-      ? total ? Math.round((current / total) * 100) : 0
-      : getBatchProgressPercent(status, current, total);
+    const progressPercent = total ? Math.round(100 * ready / total) : 0;
     const statusText = getBatchProgressCopy({ status, current, total, message, delayMs });
     const running = isBatchProgressActive(status);
     const remaining = Math.max(0, total - current);
@@ -18641,27 +18156,25 @@
       ? ""
         : status === "failed"
           ? "No more tabs will open."
-          : polish ? "Nie zamykaj Chrome. Możesz już sprawdzać gotowe oferty." : "Keep Chrome open. Review any ready listing.";
+          : uploadCopy("Keep Chrome open. Review any ready listing.", "Houd Chrome open. Je kunt de concepten al controleren.", "Nie zamykaj Chrome. Możesz już sprawdzać gotowe oferty.");
     const actions = discardPending
       ? '<button type="button" class="batch-recovery-discard primary">Retry discard</button>'
       : paused
-      ? `<button type="button" class="batch-recovery-discard">${polish ? "Odrzuć" : "Discard batch"}</button>${canResume ? `<button type="button" class="batch-recovery-resume primary" data-batch-resume>${polish ? `Wznów (${remaining})` : `Resume ${remaining} remaining`}</button>` : ""}`
+      ? `<button type="button" class="batch-recovery-discard">${uploadCopy("Discard batch", "Groep verwijderen", "Odrzuć")}</button>${canResume ? `<button type="button" class="batch-recovery-resume primary" data-batch-resume>${polish ? `Wznów (${remaining})` : uploadCopy(`Resume ${remaining} remaining`, `Hervatten (${remaining})`)}</button>` : ""}`
       : expired
         ? '<button type="button" class="batch-recovery-discard">Start new batch</button>'
-        : running ? `<button type="button" class="batch-stop">${polish ? "Zatrzymaj" : "Stop batch"}</button>`
-          : `<button type="button" class="batch-dismiss">${polish ? "Gotowe" : "Done"}</button>`;
+        : running ? `<button type="button" class="batch-stop">${uploadCopy("Stop batch", "Stoppen", "Zatrzymaj")}</button>`
+          : `<button type="button" class="batch-dismiss">${uploadCopy("Done", "Klaar", "Gotowe")}</button>`;
 
     body.innerHTML = `
       <div class="batch-progress-stage ${running ? "is-live" : ""}">
         <div class="batch-ambient" aria-hidden="true"></div>
-        ${discardPending || status === "done" ? "" : `<div class="batch-progress-head${canResume ? " batch-inline-actions" : ""}">
+        ${discardPending || status === "done" ? "" : `<div class="batch-progress-head">
           <div>
             <div class="batch-status ${status === "done" ? "done" : ["failed", "paused", "expired"].includes(status) ? "warning" : ""}">${escapeHtml(statusText)}</div>
             ${progressTitle ? `<div class="batch-progress-title">${progressTitle}</div>` : ""}
           </div>
-          ${canResume
-            ? `<button type="button" class="primary" data-batch-resume>${polish ? "Wznów" : "Resume"}</button>`
-            : `<div class="batch-progress-count">${waitingForCurrentItem ? "Waiting" : `${progressPercent}%`}</div>`}
+          ${waitingForCurrentItem ? '<div class="batch-progress-count">Waiting</div>' : ""}
         </div>
         <div class="batch-live-progress" aria-hidden="true">
           <span style="width: ${progressPercent}%"></span>
@@ -18675,7 +18188,10 @@
     const list = body.querySelector(".batch-progress-list");
     groups.forEach((group, index) => {
       const itemNumber = index + 1;
-      const state = waitingForCurrentItem
+      const state = readyItems ? readyItems.includes(itemNumber) ? "done"
+        : deferredItems.includes(itemNumber) ? "failed"
+        : running && status !== "queued" && itemNumber === itemIndex ? "active" : "pending"
+        : waitingForCurrentItem
         ? getBatchItemState("generating", itemNumber, diagnostics.itemIndex || current + 1)
         : getBatchItemState(status, itemNumber, current);
       const card = document.createElement("div");
@@ -18700,8 +18216,8 @@
       const meta = document.createElement("div");
       meta.className = "batch-progress-meta";
       meta.innerHTML = `
-        <strong>${polish ? "Oferta" : "Listing"} ${itemNumber}</strong>
-        <span>${polish ? `Zdjęcia: ${group.length}` : `${group.length} photo${group.length === 1 ? "" : "s"}`}</span>
+        <strong>${uploadCopy("Listing", "Item", "Oferta")} ${itemNumber}</strong>
+        <span>${photoTotal(group.length)}</span>
       `;
 
       const badge = document.createElement("div");
@@ -18733,11 +18249,6 @@
       if (response?.stopped) return;
       if (!response?.ok) { showToast(response?.error || "Could not close the saved batch. Try again.", "error"); return; }
       closeBatchModal({ cleanup: false });
-      if (status === "done" && pendingBatchReviewPrompt) {
-        const prompt = pendingBatchReviewPrompt;
-        pendingBatchReviewPrompt = null;
-        void showBatchReviewPrompt(prompt);
-      }
     });
     body.querySelectorAll("[data-batch-resume]").forEach(button => {
       button.addEventListener("click", () => {
@@ -18773,12 +18284,14 @@
     batchUploadSessionId = recovery.sessionId;
     batchInputSource = recovery.inputSource === "computer" ? "computer" : "phone";
     batchProgressGroups = normalizeBatchRecoveryGroups(recovery.groups);
+    if (recovery.review) batchNavigationState = recovery.review;
     if (!document.getElementById(BATCH_MODAL_ID)) createBatchModal(recovery.sessionId);
     const isRunning = recovery.status === "running";
     renderBatchProgress({
       status: recovery.status === "done" ? "done" : recovery.status === "expired" ? "expired" : isRunning
         ? ["network_wait", "photo_download_wait", "generation_pending", "host_fields_hidden"].includes(recovery.reason) ? "waiting" : "queued"
         : "paused",
+      readyItems: recovery.readyItems, deferredItems: recovery.deferredItems,
       current: Math.max(0, Number(recovery.completedCount || 0)),
       total: Math.max(0, Number(recovery.total || recovery.groups.length)),
       message: recovery.message || "",
@@ -18881,7 +18394,7 @@
   }
 
   function lockBatchRecoveryActions(button, label) {
-    // Both Resume controls and Discard act on the same saved batch.
+    // Resume and Discard operate on the same saved batch.
     const actions = Array.from(button?.closest(".batch-body")?.querySelectorAll(".batch-actions button, [data-batch-resume]") || []);
     const previous = actions.map(action => action.disabled);
     const restore = setActionButtonLoading(button, label);
@@ -19000,35 +18513,6 @@
     }
   }
 
-  function waitForUploadedPhotoCount(targetCount, timeoutMs = BATCH_UPLOAD_WAIT_TIMEOUT_MS, signal = null, receipts = null) {
-    return new Promise((resolve, reject) => {
-      const startedAt = Date.now();
-      const timer = setInterval(() => {
-        if (signal?.aborted) { clearInterval(timer); reject(new Error("Batch stopped. Your photos are saved.")); return; }
-        // The grid may empty on a rate limit. Let the caller handle a definite
-        // rejection immediately, before it spends a generation on this item.
-        if (receipts?.rejected) { clearInterval(timer); resolve(); return; }
-        const uploadedEntries = getUploadedImageEntries();
-        const capturedReadyCount = uploadedEntries.filter(
-          (entry) => entry.promptSource === "captured_upload_file",
-        ).length;
-        if (
-          uploadedEntries.length >= targetCount &&
-          (getVisibleUploadedPhotoCount() >= targetCount ||
-            capturedReadyCount >= targetCount)
-        ) {
-          clearInterval(timer);
-          resolve();
-          return;
-        }
-        if (Date.now() - startedAt > timeoutMs) {
-          clearInterval(timer);
-          reject(new Error("Photos were added, but Vinted did not finish showing them in time."));
-        }
-      }, 500);
-    });
-  }
-
   // Only attach a small set of signals to a failed photo check. A grid click
   // alone is not evidence that the seller changed a photo.
   function observeBatchPhotoInput(task) {
@@ -19088,7 +18572,12 @@
         if (signal?.aborted) { reject(new Error("Batch stopped. Your photos are saved.")); return; }
         const confirmed = new Set();
         const grid = document.querySelector(SELECTORS.mediaGrid);
-        if (batchPhotoFormError(grid) || task?.receipts?.rejected) return reject(failure("Vinted could not upload these photos. Your work is saved.", "HOST_PHOTO_FORM_ERROR"));
+        if (batchPhotoFormError(grid) || task?.receipts?.rejected) {
+          // Fetch can report a denial before Chrome queues the resource
+          // timing records. Only the failure report needs that extra turn.
+          if (task?.photoTiming) await new Promise(done => setTimeout(done, 100));
+          return reject(failure("Vinted could not upload these photos. Your work is saved.", "HOST_PHOTO_FORM_ERROR"));
+        }
         const images = Array.from(grid?.querySelectorAll(SELECTORS.mediaImage) || []);
         for (const image of images) {
           try {
@@ -19098,7 +18587,9 @@
             }
           } catch { /* Local previews do not establish a host upload. */ }
         }
-        if (confirmed.size >= targetCount) return resolve();
+        if (task && (task.photoRevision !== originalPhotoRevision || images.length > targetCount))
+          return reject(failure("The photos changed. Check this item before retrying.", "HOST_PHOTO_CHANGED"));
+        if (confirmed.size === targetCount && images.length === targetCount) return resolve();
         if (task?.receipts && images.length === targetCount && task.photoRevision === originalPhotoRevision) {
           let timer;
           try {
@@ -19116,10 +18607,14 @@
           } catch { /* Unknown preview identity. Keep checking for hosted images. */ }
           finally { clearTimeout(timer); }
         }
-        if (Date.now() - startedAt >= timeoutMs) {
+        // Keep a longer window for genuine transfers. A static preview with
+        // no outstanding request should not hold the rest of the queue.
+        const transferring = ["host_upload_pending", "host_identifying_file"].includes(task?.receipts?.stage);
+        const limit = task && !transferring ? Math.min(timeoutMs, 12000) : timeoutMs;
+        if (Date.now() - startedAt >= limit) {
           return reject(failure("Vinted hasn't confirmed all photos. Your work is saved.", "HOST_PHOTO_CONFIRMATION_TIMEOUT"));
         }
-        setTimeout(check, 500);
+        setTimeout(check, Date.now() - startedAt < 2000 ? 100 : 500);
       };
       check();
     });
@@ -19235,25 +18730,50 @@
     }
   }, true);
 
+  async function openBatchReview(target, button) {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = await sendMessage({ type: "FOCUS_BATCH_REVIEW", ...target });
+      if (!result?.ok) showToast(result?.error || "Could not open this draft.", "error");
+    } finally { button.disabled = false; }
+  }
+
   function updateBatchReviewLinks() {
     if (!batchNavigationState || batchNavigationState.batchId !== batchProgressContext.batchId) return;
+    if (batchProgressStatus === "done") {
+      const subtitle = document.querySelector(`#${BATCH_MODAL_ID} .batch-subtitle`);
+      const missing = batchNavigationState.missing?.length || 0;
+      const total = batchNavigationState.total;
+      if (subtitle) subtitle.textContent = missing
+        ? uploadCopy(`${total - missing}/${total} open · ${missing} to restore`, `${total - missing}/${total} open · ${missing} te herstellen`, `Otwarte: ${total - missing}/${total} · Do przywrócenia: ${missing}`)
+        : `${total}/${total} ${uploadCopy("ready", "klaar", "gotowe")}`;
+    }
     document.querySelectorAll(`#${BATCH_MODAL_ID} .batch-progress-card`).forEach((card, index) => {
-      if (!batchNavigationState.readyItems.includes(index + 1)) return;
+      const textReady = batchNavigationState.textReady === index + 1;
+      if (!textReady && !batchNavigationState.readyItems.includes(index + 1)) return;
       const old = card.querySelector(".batch-progress-badge");
-      if (!old || old.tagName === "BUTTON") return;
+      if (textReady) {
+        const status = document.querySelector(`#${BATCH_MODAL_ID} .batch-status:not(.warning)`);
+        if (status) status.textContent = globalThis.AutoListerPhotoUI.text("Text ready · Model photos pending");
+      }
+      const missing = batchNavigationState.missing?.includes(index + 1) || false;
+      if (!old || (old.tagName === "BUTTON" && old.dataset.missing === String(missing))) return;
       const button = document.createElement("button");
       button.type = "button"; button.className = old.className;
       const polish = batchUsesPolish();
-      button.textContent = polish ? "Sprawdź" : "Review";
-      button.setAttribute("aria-label", polish ? `Sprawdź ofertę ${index + 1}` : `Review listing ${index + 1}`);
-      button.addEventListener("click", () => sendMessage({ type: "FOCUS_BATCH_REVIEW", batchId: batchNavigationState.batchId, itemIndex: index + 1 }));
+      button.dataset.missing = String(missing);
+      button.textContent = missing ? (uploadCopy("Restore", "Herstellen", "Przywróć")) : (uploadCopy("Review", "Bekijken", "Sprawdź"));
+      button.setAttribute("aria-label", polish ? `${button.textContent} ofertę ${index + 1}` : uploadCopy(`${button.textContent} listing ${index + 1}`, `Item ${index + 1} ${button.textContent.toLowerCase()}`));
+      button.addEventListener("click", () => openBatchReview({ batchId: batchNavigationState.batchId, itemIndex: index + 1 }, button));
       old.replaceWith(button);
     });
   }
 
   function renderBatchNavigation() {
     if (!batchNavigationItem || batchNavigationState?.batchId !== batchNavigationItem.batchId) return;
-    if (!batchNavigationState.readyItems.includes(batchNavigationItem.itemIndex)) return;
+    if (!batchNavigationState.readyItems.includes(batchNavigationItem.itemIndex) &&
+        batchNavigationState.textReady !== batchNavigationItem.itemIndex) return;
     const bar = document.getElementById("quickvint-batch-tab-status");
     if (!bar) return;
     if (batchTabStatusTimer) { clearTimeout(batchTabStatusTimer); batchTabStatusTimer = null; }
@@ -19263,21 +18783,23 @@
     const complete = state.readyCount === state.total;
     const waitingOnModel = batchItemTask?.modelWork && listingPhotoController?.pending;
     const polish = batchUsesPolish();
-    const position = polish ? `Oferta ${batchNavigationItem.itemIndex} z ${state.total}` : `Listing ${batchNavigationItem.itemIndex} of ${state.total}`;
-    const guidance = polish
+    const position = uploadCopy(`Listing ${batchNavigationItem.itemIndex} of ${state.total}`, `Item ${batchNavigationItem.itemIndex} van ${state.total}`, `Oferta ${batchNavigationItem.itemIndex} z ${state.total}`);
+    const guidance = globalThis.AutoListerModelCopy?.getLocale?.() === "nl"
+      ? complete ? "Controleer je concept voor publicatie." : state.following ? "Het volgende tabblad opent automatisch." : "De andere concepten worden voorbereid."
+      : polish
       ? complete ? "Sprawdź przed publikacją." : state.following ? "Kolejna karta otworzy się automatycznie." : "Pozostałe oferty powstają w tle."
       : complete ? "Review before publishing." : state.following ? "Next tab opens automatically." : "Batch running in the background.";
     const reviewStatus = waitingOnModel
       ? globalThis.AutoListerPhotoUI.text("Text ready \u00b7 Model photos pending")
-      : polish ? "gotowa do sprawdzenia." : "ready to review.";
+      : uploadCopy("ready to review.", "klaar voor controle.", "gotowa do sprawdzenia.");
     bar.innerHTML = `<span class="batch-tab-status-icon" aria-hidden="true">✓</span><div class="batch-navigation-copy"><strong>${escapeHtml(position)}: ${escapeHtml(reviewStatus)}</strong>
-      <span aria-live="polite">${state.readyCount}/${state.total} ${polish ? "gotowe" : "ready"}. ${guidance}</span></div>
-      <div class="batch-navigation-actions">${!state.following && next ? `<button type="button" data-next>${polish ? "Następna oferta" : "Next ready listing"}</button>` : ""}
-      ${!complete ? `<button type="button" data-follow aria-pressed="${state.following}">${polish ? (state.following ? "Nie przełączaj kart" : "Przełączaj karty") : (state.following ? "Pause auto-follow" : "Follow new listings")}</button>` : ""}
-      <button type="button" data-controller>${polish ? "Wróć do listy" : "Back to batch"}</button></div>`;
+      <span aria-live="polite">${state.readyCount}/${state.total} ${uploadCopy("ready", "klaar", "gotowe")}. ${guidance}</span></div>
+      <div class="batch-navigation-actions">${!state.following && next ? `<button type="button" data-next>${uploadCopy("Next ready listing", "Volgend concept", "Następna oferta")}</button>` : ""}
+      ${!complete ? `<button type="button" data-follow aria-pressed="${state.following}">${polish ? (state.following ? "Nie przełączaj kart" : "Przełączaj karty") : (state.following ? uploadCopy("Pause auto-follow", "Niet meer wisselen") : uploadCopy("Follow new listings", "Tabbladen volgen"))}</button>` : ""}
+      <button type="button" data-controller>${uploadCopy("Back to batch", "Terug naar overzicht", "Wróć do listy")}</button></div>`;
     bar.querySelector("[data-follow]")?.addEventListener("click", () => setBatchNavigationFollowing(!state.following));
-    bar.querySelector("[data-next]")?.addEventListener("click", () => sendMessage({ type: "FOCUS_BATCH_REVIEW", batchId: state.batchId, itemIndex: next }));
-    bar.querySelector("[data-controller]").addEventListener("click", () => sendMessage({ type: "FOCUS_BATCH_REVIEW", batchId: state.batchId, target: "controller" }));
+    bar.querySelector("[data-next]")?.addEventListener("click", event => openBatchReview({ batchId: state.batchId, itemIndex: next }, event.currentTarget));
+    bar.querySelector("[data-controller]").addEventListener("click", event => openBatchReview({ batchId: state.batchId, target: "controller" }, event.currentTarget));
   }
 
   function showBatchTabStatus(message, state = "loading") {
@@ -19780,10 +19302,102 @@
     }
   }
 
+  // Save only the original files that actually supplied the generation.
+  // Recovery is optional and must never fail a paid result or replay an API call.
+  async function cacheDraft(owner, context, jobId, title, description, count) {
+    const upload = getActiveCapturedPromptUpload();
+    if (location.pathname !== "/items/new" || !owner || upload?.ownerId !== owner ||
+        upload.currentSetTrusted === false || upload.files.length !== count) return;
+    const originals = upload.files.map(entry => entry.originalFile);
+    // Keep the encoded message below Chrome's per-message limit.
+    if (originals.reduce((sum, file) => sum + file.size, 0) > 40 * 1024 * 1024) return;
+    const files = await Promise.all(originals.map(file => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({ data: reader.result, name: file.name });
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    })));
+    if (upload !== getActiveCapturedPromptUpload() || upload.currentSetTrusted === false) return;
+    await sendMessage({ type: "CACHE_DRAFT", ...context, owner, files, jobId, title, description });
+  }
+
+  async function restoreDraft({ draft, batchId, itemIndex }) {
+    const check = () => {
+      if (!draft || draft.owner !== batchAuthUserId || draft.origin !== location.origin ||
+          location.pathname !== "/items/new" || [SELECTORS.title, SELECTORS.description].some(selector =>
+            document.querySelector(selector)?.value !== "")) throw new Error("Open an empty listing to restore this draft.");
+    };
+    check();
+    if (isBusy || !isEmptyDraftForm()) throw new Error("This listing already has photos or text.");
+    isBusy = true;
+    updateButtonUI();
+    const task = { controller: new AbortController() };
+    try {
+      const files = await Promise.all(draft.files.map(async ({ name, data }) => {
+        const blob = await (await fetch(data)).blob();
+        return new File([blob], name, { type: blob.type });
+      }));
+      check();
+      if (!isEmptyDraftForm()) throw new Error("This listing changed.");
+      showBatchTabStatus(uploadCopy("Restoring photos…", "Foto’s herstellen…", "Przywracanie zdjęć…"));
+      if (!injectFilesIntoVinted(files, "phone_upload_batch", { batchTask: task })) throw new Error("Could not restore photos.");
+      await addRemainingBatchPhotos(files, task, check);
+      await waitForHostUploadedPhotos(files.length, undefined, task.controller.signal, null, task);
+      check();
+      setListingFieldValue(document.querySelector(SELECTORS.title), draft.title);
+      setListingFieldValue(document.querySelector(SELECTORS.description), draft.description);
+      await waitForGeneratedListingFields(draft.title, draft.description);
+      if (batchId) batchNavigationItem = { batchId, itemIndex };
+      showBatchTabStatus(uploadCopy("Draft restored. Review before publishing.", "Concept hersteld. Controleer het voor je publiceert.", "Przywrócono wersję roboczą. Sprawdź ją przed publikacją."), "success");
+      if (draft.jobId) {
+        const controller = getListingPhotoController();
+        // Re-uploading the saved originals gives them new Vinted IDs.
+        // Rebind the existing preview job without requesting another one.
+        void controller?.start({ jobId: draft.jobId }, draft.owner, controller.sourceKey(), true);
+      }
+      return { ok: true };
+    } catch (error) {
+      showBatchTabStatus(error.message, "error");
+      throw error;
+    } finally {
+      task.receipts?.close();
+      isBusy = false;
+      updateButtonUI();
+    }
+  }
+
+  async function offerLastDraft() {
+    const owner = batchAuthUserId;
+    if (!owner || location.pathname !== "/items/new" || !isEmptyDraftForm() || batchNavigationItem) return;
+    const available = await sendMessage({ type: "HAS_DRAFT", owner });
+    if (!available?.ok || batchAuthUserId !== owner || isBusy || !isEmptyDraftForm() || batchNavigationItem) return;
+    showBatchTabStatus(uploadCopy("Previous draft", "Vorig concept", "Poprzednia wersja"), "paused");
+    const bar = document.getElementById("quickvint-batch-tab-status");
+    if (!bar) return;
+    bar.classList.add("has-batch-navigation");
+    const actions = document.createElement("div");
+    actions.className = "batch-navigation-actions";
+    actions.innerHTML = `<button type="button" data-restore>${uploadCopy("Restore draft", "Herstellen", "Przywróć")}</button><button type="button" data-forget>${uploadCopy("Discard", "Verwijderen", "Odrzuć")}</button>`;
+    bar.appendChild(actions);
+    actions.addEventListener("click", async event => {
+      if (event.target.tagName !== "BUTTON" || owner !== batchAuthUserId) return;
+      const restore = event.target.hasAttribute("data-restore");
+      const response = await sendMessage({ type: restore ? "READ_DRAFT" : "FORGET_DRAFT", owner });
+      if (!restore) { if (response?.ok) bar.remove(); return; }
+      try { await restoreDraft(response); } catch (error) { showToast(error.message, "error"); }
+    });
+  }
+
+  function isEmptyDraftForm() {
+    return getVisibleUploadedPhotoCount() === 0 && !getActiveCapturedPromptUpload()?.files?.length &&
+      [SELECTORS.title, SELECTORS.description].every(selector => document.querySelector(selector)?.value === "");
+  }
+
   function runBatchItem(message) {
     const ownerId = batchAuthUserId;
     if (!ownerId || (message.ownerId && message.ownerId !== ownerId)) return Promise.reject(new Error("This batch belongs to another account."));
-    if (batchItemTask?.batchId === message.batchId && batchItemTask.itemIndex === message.itemIndex && batchItemTask.ownerId === ownerId) {
+    if (batchItemTask?.batchId === message.batchId && batchItemTask.itemIndex === message.itemIndex && batchItemTask.ownerId === ownerId &&
+        (batchItemTask.running || batchItemTask.completed || !isEmptyDraftForm())) {
       return batchItemTask.promise;
     }
     if (batchItemTask?.running) return Promise.reject(new Error("Another batch item is still running in this tab."));
@@ -19809,8 +19423,8 @@
     const remoteFiles = Array.isArray(message.files) ? message.files : [];
     const itemIndex = Math.max(1, Number(message.itemIndex || 1));
     const totalItems = Math.max(itemIndex, Number(message.totalItems || itemIndex));
-    const polish = batchUsesPolish();
-    const listingPrefix = polish ? `Oferta ${itemIndex} z ${totalItems}` : totalItems > 1 ? `Listing ${itemIndex} of ${totalItems}` : "Listing";
+    const finalItem = message.finalItem ?? (itemIndex === totalItems);
+    const listingPrefix = uploadCopy(totalItems > 1 ? `Listing ${itemIndex} of ${totalItems}` : "Listing", `Item ${itemIndex} van ${totalItems}`, `Oferta ${itemIndex} z ${totalItems}`);
     isBusy = true;
     updateButtonUI();
 
@@ -19829,7 +19443,6 @@
       throw new Error("This Vinted listing tab already has photos.");
     }
 
-    const initialPhotoCount = getVisibleUploadedPhotoCount();
     let downloads = [];
     // A foreground seller can watch generation without an arriving response
     // overwriting text they started typing. Release only our two field locks
@@ -19839,7 +19452,7 @@
     batchFieldLocks.forEach(({ field }) => { field.readOnly = true; field.setAttribute("aria-busy", "true"); });
 
     try {
-      showBatchTabStatus(`${listingPrefix}: ${polish ? "przygotowywanie zdjęć…" : "preparing photos..."}`);
+      showBatchTabStatus(`${listingPrefix}: ${uploadCopy("preparing photos...", "foto’s voorbereiden…", "przygotowywanie zdjęć…")}`);
       const downloadStartedAt = Date.now();
       let waitingForPhotos = false;
       for (let attempt = 0; ; attempt += 1) {
@@ -19888,7 +19501,7 @@
         throw new Error("Could not download every photo for this item.");
       }
 
-      showBatchTabStatus(`${listingPrefix}: ${polish ? "dodawanie zdjęć…" : "adding photos..."}`);
+      showBatchTabStatus(`${listingPrefix}: ${uploadCopy("adding photos...", "foto’s toevoegen…", "dodawanie zdjęć…")}`);
       observePhase("photo_injection");
       task.stopPhotoInput = observeBatchPhotoInput(task);
       let photoEvidenceSince = null;
@@ -19903,7 +19516,6 @@
         throw new Error("Could not add photos to the Vinted listing.");
       }
 
-      showBatchTabStatus(`${listingPrefix}: ${polish ? "dodawanie zdjęć…" : "adding photos..."}`);
       observePhase("photo_preview");
       try {
         await addRemainingBatchPhotos(filesToInject, task, checkActive);
@@ -19911,17 +19523,18 @@
         error.batchEvidence = batchPhotoEvidence(filesToInject.length, photoEvidenceSince, task);
         throw error;
       }
-      if (!task.receipts?.rejected && !batchPhotoFormError(document.querySelector(SELECTORS.mediaGrid)))
-        await waitForUploadedPhotoCount(initialPhotoCount + filesToInject.length, undefined, task.controller.signal, task.receipts);
       checkActive();
-      if (batchPhotoFormError(document.querySelector(SELECTORS.mediaGrid)) || task.receipts?.rejected) {
-        const error = new Error("Vinted could not upload these photos. Your photos are saved.");
-        error.batchEvidence = { ...batchPhotoEvidence(filesToInject.length, photoEvidenceSince, task),
-          phase: "host_photo_confirmation", errorCode: "HOST_PHOTO_FORM_ERROR" };
-        throw error;
-      }
+      showBatchTabStatus(`${listingPrefix}: ${uploadCopy("confirming photos with Vinted...", "foto’s controleren…", "potwierdzanie zdjęć na Vinted…")}`);
+      observePhase("host_photo_confirmation");
+      await waitForHostUploadedPhotos(filesToInject.length, undefined, task.controller.signal, photoEvidenceSince, task);
+      task.stopPhotoInput();
+      task.photoTiming?.close();
+      task.photoTiming = null;
+      task.receipts?.close();
+      task.receipts = null;
+      checkActive();
 
-      showBatchTabStatus(`${listingPrefix}: ${polish ? "tworzenie tytułu i opisu…" : "writing title and description..."}`);
+      showBatchTabStatus(`${listingPrefix}: ${uploadCopy("writing title and description...", "titel en beschrijving maken…", "tworzenie tytułu i opisu…")}`);
       observePhase("generation");
       const modelPhotoUpload = getActiveCapturedPromptUpload();
       const modelPhotoFiles = modelPhotoUpload?.files.map(file => file.objectUrl);
@@ -19934,15 +19547,6 @@
         batchContext: { batchId: message.batchId, itemIndex },
         batchSignal: task.controller.signal,
       });
-      checkActive();
-      showBatchTabStatus(`${listingPrefix}: ${polish ? "potwierdzanie zdjęć na Vinted…" : "confirming photos with Vinted..."}`);
-      observePhase("host_photo_confirmation");
-      await waitForHostUploadedPhotos(initialPhotoCount + filesToInject.length, undefined, task.controller.signal, photoEvidenceSince, task);
-      task.stopPhotoInput();
-      task.photoTiming?.close();
-      task.photoTiming = null;
-      task.receipts?.close();
-      task.receipts = null;
       checkActive();
       // Bind model results only after native previews have stable identities.
       // Keep the generated job fenced to the exact original upload and account.
@@ -19958,7 +19562,7 @@
             false, { sourcesReady, signal: task.controller.signal });
         }
       }
-      showBatchTabStatus(`${listingPrefix}: ${polish ? "sprawdzanie oferty…" : "checking listing details..."}`);
+      showBatchTabStatus(`${listingPrefix}: ${uploadCopy("checking listing details...", "gegevens controleren…", "sprawdzanie oferty…")}`);
       observePhase("field_confirmation");
       await waitForGeneratedListingFields(
         generatedListing?.title,
@@ -19974,6 +19578,9 @@
         task.controller.signal,
       );
 
+      if (listingPhotoController?.pending) {
+        void sendMessage({ type: "BATCH_TEXT_READY", batchId: message.batchId, itemIndex });
+      }
       // Text is editable while the independent photo operation finishes.
       batchFieldLocks.forEach(({ field, readOnly, busy }) => {
         field.readOnly = readOnly;
@@ -19985,22 +19592,22 @@
         // The next listing may start once this job no longer depends on the
         // temporary batch photos. Older servers keep the sequential path.
         const work = task.modelWork || listingPhotoController.settled;
-        await (itemIndex < totalItems && task.snapshot ? Promise.race([task.snapshot, work]) : work);
+        await (!finalItem && task.snapshot ? Promise.race([task.snapshot, work]) : work);
         checkActive();
       }
 
       if (message.batchId) {
         // This tab has settled. The final checkpoint can still be waiting
         // for earlier tabs, even while both previews here are usable.
-        if (itemIndex === totalItems && totalItems > 1) {
-          showBatchTabStatus(polish ? "Kończymy przygotowywanie ofert…" : "Finishing the batch…");
+        if (finalItem && totalItems > 1) {
+          showBatchTabStatus(uploadCopy("Finishing the batch…", "Laatste controle…", "Kończymy przygotowywanie ofert…"));
         }
         observePhase("completion_checkpoint");
         let checkpoint = null;
         for (let attempt = 0; attempt < 2 && !checkpoint?.ok; attempt += 1) {
           checkpoint = await sendMessage({
             type: "MARK_BATCH_ITEM_COMPLETE",
-            awaitEarlierPhotos: itemIndex === totalItems && totalItems > 1,
+            awaitEarlierPhotos: finalItem && totalItems > 1,
             batchId: message.batchId,
             itemIndex,
           });
@@ -20013,7 +19620,7 @@
       const showReady = () => {
         if (batchItemTask !== task || task.controller.signal.aborted || batchAuthUserId !== task.ownerId ||
             location.pathname !== "/items/new") return;
-        showBatchTabStatus(`${listingPrefix}: ${polish ? "gotowa do sprawdzenia." : "ready to review."}`, "success");
+        showBatchTabStatus(`${listingPrefix}: ${uploadCopy("ready to review.", "klaar voor controle.", "gotowa do sprawdzenia.")}`, "success");
         hideBatchTabStatus(3500);
       };
       if (task.modelWork && listingPhotoController?.pending) task.modelWork.then(showReady, () => {});
@@ -20022,7 +19629,7 @@
       return { ok: true, offers: generatedListing?.offers || [] };
     } catch (err) {
       try {
-        err.batchEvidence = { ...batchPhotoEvidence(initialPhotoCount + remoteFiles.length),
+        err.batchEvidence = { ...batchPhotoEvidence(remoteFiles.length),
           phase: diagnosticPhase, durationMs: Math.max(0, Date.now() - phaseStartedAt),
           ...err.batchEvidence, itemDurationMs: Math.max(0, Date.now() - itemStartedAt) };
       } catch { /* Diagnostic failure cannot replace the original interruption. */ }
@@ -20053,7 +19660,6 @@
     manageButtonState = true,
     showMeasurementAdvice = true,
     throwOnLimit = false,
-    skipEmojiRetryPrompt = false,
     emojiRetry = false,
     overrideUseEmojis = null,
     generationMode = null,
@@ -20089,6 +19695,13 @@
     if(getListingPhotoController()?.uncertain)throw new Error(globalThis.AutoListerPhotoUI.text('Couldn’t add model photos.'));
     let imageEntries = getUploadedImageEntries();
     const modelPhotoSourceKey = getListingPhotoController()?.sourceKey();
+    const generationRevision = originalPhotoRevision;
+    const generationPathname = location.pathname;
+    const fields = [SELECTORS.title, SELECTORS.description];
+    const initialFields = fields.map(selector => document.querySelector(selector)?.value);
+    const listingChanged = () => generationRevision !== originalPhotoRevision || generationPathname !== location.pathname ||
+      (generationOwnerId && generationOwnerId !== batchAuthUserId) ||
+      fields.some((selector, i) => document.querySelector(selector)?.value !== initialFields[i]);
     let imageUrls = imageEntries.map((entry) => entry.url);
     let imageSourceTelemetry = buildImageSourceTelemetry(imageEntries);
     let generationAttemptId = createGenerationAttemptId();
@@ -20109,6 +19722,13 @@
       throw new Error("Please upload at least one image.");
     }
 
+    const uploadRejected = () => getActiveCapturedPromptUpload()?.nativeUpload?.rejected ||
+      batchPhotoFormError(document.querySelector(SELECTORS.mediaGrid));
+    if (generationPathname === "/items/new" && (imageUrls.length > 20 || uploadRejected())) {
+      const problem = imageUrls.length > 20 ? "Choose up to 20 photos per item." : "Check the photos Vinted couldn’t upload.";
+      if (manageButtonState) showToast(problem, "error");
+      throw new Error(problem);
+    }
     const reviewOriginals =
       applyGeneratedOutput && descriptionApplyChoice === "review"
         ? {
@@ -20231,7 +19851,6 @@
       let renewalBlocked = false;
       const settingsKeys = generationPreferenceKeys;
       const settingsSnapshot = JSON.stringify(settingsKeys.map(key => storage[key]));
-      const generationPathname = window.location.pathname;
       const checkPendingGenerationScope = async () => {
         if (generationOwnerId && batchAuthUserId !== generationOwnerId) throw new Error("Your account changed. This generation has not been applied.");
         if (window.location.pathname !== generationPathname) throw new Error("This listing changed while suggestions were being prepared.");
@@ -20343,7 +19962,7 @@
         generationMode: requestGenerationMode,
         ...(requestGenerationMode === "batch" && { batchPosition: batchItemIndex === 1 ? "first" : "later" }),
         generationAttemptId,
-        modelPhotosEligible: !/\/items\/[^/]+\/edit\/?$/.test(location.pathname) && applyGeneratedOutput && !getListingPhotoController()?.hasPairForSource(),
+        modelPhotosEligible: imageUrls.length <= 18 && !/\/items\/[^/]+\/edit\/?$/.test(location.pathname) && applyGeneratedOutput && !getListingPhotoController()?.hasPairForSource(),
         modelPhotoSourceKey,
       };
 
@@ -20423,6 +20042,20 @@
       let generationResponseData;
       let manualPending = false;
       const sendGenerateRequest = async (retryReason = null, previousRequestId = null) => {
+        if (generationPathname === "/items/new") {
+          // Single uploads normally finish during preparation. Wait only for
+          // an observed in-flight upload, never for a thumbnail to change.
+          const native = getActiveCapturedPromptUpload()?.nativeUpload;
+          const deadline = Date.now() + 12000;
+          while (["host_upload_pending", "host_identifying_file"].includes(native?.stage) &&
+              generationRevision === originalPhotoRevision && generationPathname === location.pathname) {
+            if (Date.now() >= deadline) throw new Error("Still uploading. Wait a moment.");
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          if (listingChanged())
+            throw new Error("The listing changed. Your edits have been kept.");
+          if (uploadRejected()) throw new Error("Check the photos Vinted couldn’t upload.");
+        }
         // Observe the preserved payload ID without changing its replay identity.
         authRequestGenerationAttemptId = preparedGeneratePayload.requestBody.generationAttemptId || generationAttemptId;
         if (batchContext) {
@@ -20718,6 +20351,15 @@
           throw new Error(current?.error || "This batch changed while generation was running. Your photos are still saved.");
         }
       }
+      if (applyGeneratedOutput && generationPathname === "/items/new") {
+        if (listingChanged()) {
+          throw new Error("The listing changed. Your edits have been kept.");
+        }
+        if (batchContext && (batchPhotoFormError(document.querySelector(SELECTORS.mediaGrid)) ||
+            modelPhotoSourceKey !== getListingPhotoController()?.sourceKey())) {
+          throw new Error("The photos changed. Review them before resuming.");
+        }
+      }
       if (pendingGenerationRequest === generationRequest) pendingGenerationRequest = null;
       trackGenerationEvent("generate_success", {
         generationAttemptId, generationRequestId: generationRequest.requestId,
@@ -20778,6 +20420,9 @@
             photoCount: imageUrls.length, gridSelector: SELECTORS.mediaGrid, imageSelector: SELECTORS.mediaImage,
           });
 
+          if (titleInput?.value === title && descInput?.value === description)
+            await cacheDraft(generationOwnerId, batchContext, generationResponseData.modelPhotos?.jobId,
+              title, description, imageUrls.length).catch(() => {});
           beginEditTracking(["title", "description"].filter(f =>
             f === "title" ? titleInput?.value === title : descInput?.value === description));
         }
@@ -20788,21 +20433,7 @@
 
       if (applyGeneratedOutput) markInlineLanguageHintDone();
 
-      const showedOfferPrompt = applyGeneratedOutput && manageButtonState
-        ? await queueGenerationOffers(offers)
-        : false;
-
-      if (
-        applyGeneratedOutput &&
-        manageButtonState &&
-        effectiveUseEmojis &&
-        !skipEmojiRetryPrompt &&
-        !showedOfferPrompt &&
-        isFreeProfile(userProfile) &&
-        descInput
-      ) {
-        await maybeShowEmojiRetryPrompt(descInput, outputEditTracker);
-      }
+      if (applyGeneratedOutput && manageButtonState) await queueGenerationOffers(offers);
 
       authAction?.finish("succeeded", { generationAttemptId: authRequestGenerationAttemptId, statusCode: response.status });
       return { ok: true, title, description, measurementAdvice, offers, generationAttemptId, beginEditTracking,

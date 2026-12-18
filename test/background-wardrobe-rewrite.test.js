@@ -382,6 +382,7 @@ test("a completion checkpoint wakes a restarted worker and automatically continu
   assert.deepEqual({ ...await firstWorker.sendRuntimeMessage({ type: "GET_RUNTIME_INFO" }) }, {
     ok: true,
     batchDiagnosticsVersion: 2,
+    draftRecovery: 2,
   });
   const started = await firstWorker.sendRuntimeMessage({
     type: "START_BATCH_GENERATION",
@@ -468,22 +469,16 @@ test("a saved batch recreates its missing controller only from its own work tab"
   );
 });
 
-test("only a clean batch sends the final review prompt", async () => {
+test("batch handoff never solicits a store review", async () => {
   const clean = await runBackground({ completeDuplicateTabs: true });
   assert.equal((await clean.sendRuntimeMessage({
     type: "START_BATCH_GENERATION",
     sessionId: "batch-clean",
     groups: [["photo"]],
   })).ok, true);
-  for (let attempt = 0; attempt < 10 && !clean.sentToWorkTab.some(
-    ({ message }) => message.type === "SHOW_BATCH_REVIEW_PROMPT",
-  ); attempt += 1) {
-    await flush();
-  }
-  assert.equal(
-    clean.sentToWorkTab.some(({ message }) => message.type === "SHOW_BATCH_REVIEW_PROMPT"),
-    true,
-  );
+  await flush();
+  assert.ok(clean.sentTabMessages.some(({ message }) => message.type === "BATCH_PROGRESS" && message.status === "done"));
+  assert.equal(clean.sentTabMessages.some(({ message }) => message.type === "SHOW_BATCH_REVIEW_PROMPT"), false);
 
   const failed = await runBackground({ completeDuplicateTabs: true, failBatchRun: true });
   assert.equal((await failed.sendRuntimeMessage({

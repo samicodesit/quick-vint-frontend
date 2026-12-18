@@ -19,6 +19,16 @@ async function sendFromPhone(modal, files, { chromium, device, browserExecutable
   } finally { await phone.close(); }
 }
 
+// Chrome can load the new content script alongside a cached MV3 worker.
+// The manifest version alone does not establish which queue code executed.
+export async function verifyBatchWorker(popup) {
+  const info = await popup.evaluate(() => chrome.runtime.sendMessage({ type: "GET_RUNTIME_INFO" }));
+  if (info?.draftRecovery !== 2) {
+    await popup.evaluate(() => chrome.runtime.reload()).catch(() => {});
+    throw Error("The dedicated profile had a stale extension worker. Reload requested. Rerun before using credits.");
+  }
+}
+
 export async function checkSellerBatch(context, url, output, folder, browserOptions) {
   const started = Date.now();
   const report = { started: new Date().toISOString(), origin: new URL(url).origin, posts: [], items: [] };
@@ -36,6 +46,7 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
     || await context.waitForEvent('serviceworker', {timeout: 15000, predicate: w => w.url().endsWith('/background.js')});
   await popup.goto('chrome-extension://' + new URL(worker.url()).hostname + '/popup.html');
   await popup.locator('#userEmail').filter({ hasText: /^samicodesit\+ai-style-test@gmail\.com$/i }).waitFor({timeout:15000});
+  await verifyBatchWorker(popup);
   await popup.close();
   const page = await context.newPage();
   await page.goto(url, {waitUntil:'domcontentloaded'});
@@ -115,7 +126,7 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
     const group = async (i,indices) => {
       for (const j of indices) await gallery.nth(j).click();
       await modal.locator('.batch-mark-group').click();
-      await cards.nth(i).locator('.batch-item-count').filter({ hasText: new RegExp('^' + indices.length + ' ') }).waitFor();
+      await cards.nth(i).locator('.batch-item-count').filter({ hasText: new RegExp('(?:^|\\s)' + indices.length + '(?:\\s|$)') }).waitFor();
     };
     await group(0,Array.from({length:sizes[0]},(_,j)=>j));
     if (phone) {

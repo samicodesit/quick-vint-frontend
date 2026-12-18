@@ -50,7 +50,7 @@ for (const operation of ["metadata", "cleanup"]) {
       release();
       await flow.worker.evaluate(() => { globalThis.setTimeout = globalThis.__qaRecoverySetTimeout; });
       await button.click();
-      if (operation === "metadata") await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+      if (operation === "metadata") await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
       else await expect(flow.controller.locator("#quickvint-batch-modal")).toHaveCount(0);
       // Aborting fetch cannot retract an operation already accepted by a server.
       // The fixture may process that cancelled request after its held response
@@ -94,7 +94,7 @@ test("a queued Discard cannot cancel a Resume that has already taken ownership",
     expect((await discard).ok).toBe(false);
     expect(flow.cleanup).toHaveLength(0);
     releaseGeneration();
-    await expect(flow.controller.locator(".batch-title")).toHaveText("Listings ready");
+    await expect(flow.controller.locator(".batch-title")).toHaveText("Drafts ready to review");
     await expect.poll(() => flow.cleanup.length).toBe(1);
     expect(flow.requests).toHaveLength(2);
   } finally {

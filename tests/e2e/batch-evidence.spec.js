@@ -19,20 +19,14 @@ for (const restart of [false, true])
       rejectHostPhotos: true,
     });
     try {
-      await flow.start();
-      await expect.poll(() => flow.requests.length).toBe(1);
-      const work = flow.context
-        .pages()
-        .find((p) => p !== flow.controller && p.url().includes("/items/new"));
-      await expect(work.locator('[data-testid="title--input"]')).toHaveValue(
-        "Item 1",
-      );
-      await work.evaluate(() => {
+      await flow.context.addInitScript(() => document.addEventListener("change", event => {
+        if (!event.target?.matches('input[type="file"]')) return;
         const img = document.createElement("img");
         img.alt = "Uploaded photo 1";
         img.src = "https://images1.vinted.net/t/qa-0.png";
         document.querySelector('[data-testid="media-upload-grid"]').append(img);
-      });
+      }, { once: true, capture: true }));
+      await flow.start();
       await expect(
         flow.controller.locator(".batch-recovery-resume"),
       ).toBeVisible({ timeout: 75000 });
@@ -41,6 +35,8 @@ for (const restart of [false, true])
           (await chrome.storage.local.get("quickvintBatchRecovery"))
             .quickvintBatchRecovery,
       );
+      expect(flow.requests).toHaveLength(0);
+      expect(before.deferredItems).toEqual([1, 2]);
       expect(before.groups.map((g) => g.length)).toEqual([2, 2]);
       const paused = (await events(flow)).find(
         (e) => e.event === "batch_paused",
@@ -55,7 +51,7 @@ for (const restart of [false, true])
         photoGridPresent: true,
         pauseCount: 1,
       });
-      expect(paused.context.durationMs).toBeGreaterThanOrEqual(60000);
+      expect(paused.context.durationMs).toBeGreaterThanOrEqual(12000);
       expect(paused.context.durationMs).toBeLessThan(70000);
       expect(flow.cleanup).toHaveLength(0);
       if (restart) await flow.restartWorker();
@@ -64,6 +60,7 @@ for (const restart of [false, true])
           "change",
           (event) => {
             if (!event.target?.matches('input[type="file"]')) return;
+            document.querySelector('[data-testid="media-upload-grid"]').replaceChildren();
             for (const [i] of Array.from(event.target.files).entries()) {
               const img = document.createElement("img");
               img.alt = "Uploaded photo " + i;
@@ -91,7 +88,7 @@ for (const restart of [false, true])
         recoveredFromPause: true,
         timingComplete: true,
       });
-      expect(complete.context.recoveryAgeMs).toBeGreaterThanOrEqual(60000);
+      expect(complete.context.recoveryAgeMs).toBeGreaterThanOrEqual(12000);
       expect(complete.context.pauseDurationMs).toBeGreaterThanOrEqual(0);
       expect(
         complete.context.activeDurationMs + complete.context.pauseDurationMs,

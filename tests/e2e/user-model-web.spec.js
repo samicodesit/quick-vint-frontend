@@ -119,66 +119,44 @@ for (const size of [
   { width: 1440, height: 1000, name: "desktop" },
   { width: 390, height: 844, name: "mobile" },
 ]) {
-  test(
-    "web " +
-      size.name +
-      " invitation can be dismissed without creating a model",
-    async ({ page }) => {
-      const state = { model: null, enabled: false, invitationState: "unseen" };
-      await page.setViewportSize(size);
-      await mocks(page, state);
-      await signIn(page);
-      await page.goto(url + "/app?signin=1");
-      await expect(
-        page.getByRole("dialog", { name: "Your model" }),
-      ).toBeVisible();
-      await shot(page, "web-invitation-" + size.name + ".png");
-      await expect(page.locator(".um-invitation-new")).toHaveText("New");
-      await page.getByRole("button", { name: "Not now", exact: true }).click();
-      await expect(
-        page.getByRole("dialog", { name: "Your model" }),
-      ).toHaveCount(0);
-      await expect.poll(() => state.invitationState).toBe("dismissed");
-      expect(state.model).toBeNull();
-      await page.reload();
-      await expect(page.locator("[data-draft-global-trigger]")).toBeVisible();
-      await expect(
-        page.getByRole("dialog", { name: "Your model" }),
-      ).toHaveCount(0);
-    },
-  );
-  test(
-    "web " + size.name + " model onboarding is skippable after listing style",
-    async ({ page }) => {
-      await page.setViewportSize(size);
-      await mocks(page, {
-        model: null,
-        enabled: false,
-        invitationState: "unseen",
-      });
-      await page.goto(url + "/app");
-      await page.locator("[data-style-skip]").click();
-      await expect(
-        page.getByRole("heading", { name: "Create your model", exact: true }),
-      ).toBeVisible();
-      for (const name of ["Female", "Brown", "Average", "Medium tan"])
-        await page.getByRole("radio", { name, exact: true }).check();
-      await shot(page, "web-onboarding-" + size.name + ".png");
-      await page
-        .getByRole("button", { name: "Skip for now", exact: true })
-        .click();
-      await expect(
-        page.getByRole("heading", { name: "Sign in", exact: true }),
-      ).toBeVisible();
-      expect(
-        await page.evaluate(
-          () =>
-            JSON.parse(localStorage.getItem("autolister:pending-model:v1"))
-              .preferences,
-        ),
-      ).toBeNull();
-    },
-  );
+  test("web " + size.name + " model setup waits for a click and can be dismissed without creating", async ({ page }) => {
+    const state = { model: null, enabled: false, invitationState: "unseen" };
+    await page.setViewportSize(size);
+    await mocks(page, state);
+    await signIn(page);
+    await page.goto(url + "/app?signin=1");
+    const trigger = page.locator("[data-model-compact]");
+    const dialog = page.getByRole("dialog", { name: "Your model" });
+    await expect(trigger.locator(".um-entry-new")).toHaveText("New");
+    await expect(dialog).toHaveCount(0);
+    expect(state.invitationState).toBe("unseen");
+    await trigger.click();
+    await expect(dialog).toBeVisible();
+    await shot(page, "web-model-setup-" + size.name + ".png");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => state.invitationState).toBe("dismissed");
+    expect(state.model).toBeNull();
+    await page.reload();
+    await expect(trigger).toBeVisible();
+    await expect(trigger.locator(".um-entry-new")).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+  });
+
+  test("web " + size.name + " signed-out sellers can choose photos without model setup", async ({ page }) => {
+    await page.setViewportSize(size);
+    const state = { model: null, enabled: false, invitationState: "unseen" };
+    await mocks(page, state);
+    await page.goto(url + "/app");
+    const choose = page.getByRole("button", { name: "Choose photos", exact: true });
+    await expect(choose).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Your model" })).toHaveCount(0);
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), choose.click()]);
+    expect(chooser.isMultiple()).toBe(true);
+    expect(state.model).toBeNull();
+    expect(state.invitationState).toBe("unseen");
+  });
+
   test(
     "web " +
       size.name +
@@ -306,8 +284,17 @@ test("signed-in users explicitly review retained preferences before creation", a
     )
       creates++;
   });
+  // Old pre-auth preferences must not auto-create a model after sign-in.
   await signIn(page, prefs);
   await page.goto(url + "/app?signin=1");
+  const trigger = page.locator("[data-model-compact]");
+  await expect(trigger).toBeVisible();
+  await expect(page.locator("dialog.um-modal")).toHaveCount(0);
+  expect(creates).toBe(0);
+  await trigger.click();
+  await choosePreferences(page, prefs);
+  await page.keyboard.press("Escape");
+  await trigger.click();
   await expect(page.getByRole("dialog", { name: "Your model" })).toBeVisible();
   await expect(
     page.getByRole("radio", { name: "Brown", exact: true }),
@@ -318,33 +305,27 @@ test("signed-in users explicitly review retained preferences before creation", a
   expect(creates).toBe(1);
 });
 
-test("model onboarding follows browser language and keeps red as an API enum", async ({
-  page,
-}) => {
+async function choosePreferences(page, preferences) {
+  for (const [field, value] of Object.entries(preferences)) {
+    if (field !== "heightCm") {
+      await page.locator(`input[name="model-${field}"][value="${value}"]`).check();
+    }
+  }
+}
+
+test("model setup follows browser language and keeps red as an API enum", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "languages", { get: () => ["fr-FR"] });
     Object.defineProperty(navigator, "language", { get: () => "fr-FR" });
   });
-  await mocks(page, { model: null, enabled: false, invitationState: "unseen" });
-  await page.goto(url + "/app");
-  await page.locator("[data-style-skip]").click();
-  await expect(
-    page.getByRole("heading", { name: "Créer votre mannequin" }),
-  ).toBeVisible();
-  for (const [field, value] of Object.entries(prefs)) {
-    if (field !== "heightCm")
-      await page
-        .locator(
-          `input[name="model-${field}"][value="${field === "hair" ? "red" : value}"]`,
-        )
-        .check();
-  }
+  const state = { model: null, enabled: false, invitationState: "unseen" };
+  await mocks(page, state);
+  await signIn(page);
+  await page.goto(url + "/app?signin=1");
+  await page.locator("[data-model-compact]").click();
+  await expect(page.getByRole("heading", { name: "Votre mannequin", exact: true })).toBeVisible();
+  await choosePreferences(page, { ...prefs, hair: "red" });
+  expect(state.model).toBeNull();
   await page.getByRole("button", { name: "Créer et activer", exact: true }).click();
-  expect(
-    await page.evaluate(
-      () =>
-        JSON.parse(localStorage.getItem("autolister:pending-model:v1"))
-          .preferences.hair,
-    ),
-  ).toBe("red");
+  await expect.poll(() => state.model?.preferences.hair).toBe("red");
 });
