@@ -223,13 +223,21 @@ test("stopping a connection wait retains photos and blocks late completion until
 });
 
 test("closing a listing tab pauses safely and explicit resume replays the saved result", async () => {
-  const flow = await openBatchJourney({ hostPhotoDelay: 3500 });
+  // Hold the first response after the fixture has committed the generation.
+  // Once the title appears the item can already be complete and offer Restore.
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const flow = await openBatchJourney({ generate: async ({ route, request, requests, commits }) => {
+    if (requests.length === 1) await pending;
+    return route.fulfill({ json: commits.get(request.id) });
+  } });
   try {
     await flow.start();
     await expect.poll(() => flow.requests.length).toBe(1);
     const work = flow.context.pages().find(page => page !== flow.controller && page.url().includes("/items/new"));
-    await expect(work.locator('[data-testid="title--input"]')).toHaveValue("Item 1");
+    expect(flow.commits.size).toBe(1);
     await work.close();
+    release();
     await expect(flow.controller.locator(".batch-recovery-resume")).toBeVisible();
     expect(flow.context.pages().filter(page => page.url().includes("/items/new"))).toHaveLength(1);
     expect(flow.cleanup).toHaveLength(0);
@@ -238,8 +246,10 @@ test("closing a listing tab pauses safely and explicit resume replays the saved 
     expect(flow.requests[1].id).toBe(flow.requests[0].id);
     expect(flow.requests[1].rawBody).toBe(flow.requests[0].rawBody);
     await expect.poll(() => flow.cleanup.length).toBe(1);
+    const resumed = flow.context.pages().find(page => page !== flow.controller && page.url().includes("/items/new"));
+    await expect(resumed.locator('[data-testid="title--input"]')).toHaveValue("Item 1");
     expect(flow.commits.size).toBe(1);
-  } finally { await flow.close(); }
+  } finally { release(); await flow.close(); }
 });
 
 test("an explicit host upload rejection stops promptly without losing source photos", async () => {
