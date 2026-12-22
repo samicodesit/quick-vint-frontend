@@ -1716,6 +1716,10 @@ function canBuyBatchCredits(capacity) {
     ["free_lifetime_limit", "monthly_limit", "daily_limit"].includes(capacity?.reason);
 }
 
+function outOfBatchCredits(capacity) {
+  return capacity?.allowed === false && capacity.available === 0 && canBuyBatchCredits(capacity);
+}
+
 async function runBatchGenerationJob(job) {
   const { groups } = job;
   let activeItemIndex = job.currentItemIndex || 0;
@@ -1755,9 +1759,19 @@ async function runBatchGenerationJob(job) {
           "No drafts left. Add credits to resume the remaining items.";
         await persistBatchRecovery(job, {status:"paused", reason, message});
         await notifyBatchRecoveryNudge(job);
+        // A partial start is a spending limit, not proof the account is empty.
+        // Keep the saved queue if a top-up arrived or usage cannot be verified.
+        let offer = backCapacity;
+        if (!offer && !job.trialBatch) {
+          const user = (await getStoredSession())?.user;
+          if (user?.id === job.ownerId && !user.is_anonymous) {
+            const check = await getBatchCapacity().catch(() => null);
+            if (check?.ok && outOfBatchCredits(check.capacity)) offer = check.capacity;
+          }
+        }
         await notifyBatchProgress(job, {status:"paused", current:job.completedCount,
-          total:groups.length, reason, message, ...(backCapacity && {
-            offerTopUp: true, creditTier: backCapacity.tier, remainingCredits: remainingBatchPlan(job).total,
+          total:groups.length, reason, message, ...(offer && {
+            offerTopUp: true, creditTier: offer.tier, remainingCredits: remainingBatchPlan(job).total,
           })});
         return;
       }
@@ -2656,8 +2670,7 @@ async function resumeBatchGenerationIntent(message, sender) {
       ok: false, error: error || capacity?.message || "Add credits to resume the remaining items.",
       creditTier: capacity?.tier,
       remainingCredits: job.includeBackPhoto ? remainingBatchPlan(job).total : undefined,
-      creditPause: (job.includeBackPhoto ? canBuyBatchCredits(capacity) :
-        capacity?.allowed === false && capacity.available === 0 && capacity.reason === "free_lifetime_limit") &&
+      creditPause: (job.includeBackPhoto ? canBuyBatchCredits(capacity) : outOfBatchCredits(capacity)) &&
         job.completedCount > 0 &&
         !job.deferredItems?.length && isBatchCreditPause(job),
     };

@@ -12,9 +12,10 @@ async function confirmPartial(page, start, accept, message) {
   expect(actual).toEqual({type:"confirm",message});
 }
 
-for (const {title, available, polish} of [
+for (const {title, available, polish, unavailable} of [
   {title:"existing five-draft trial offers the first three of four without a forced upgrade", available:3},
-  {title:"the last of five trial drafts keeps normal partial-batch confirmation and a quiet pause", available:1},
+  {title:"the last of five trial drafts opens plans after the confirmed partial batch", available:1},
+  {title:"an unavailable balance keeps the saved batch without opening checkout", available:1, unavailable:true},
   {title:"Polish member resumes the saved batch after partial credits and a reload", available:2, polish:true},
 ]) test(title, async () => {
   test.setTimeout(60000);
@@ -40,7 +41,7 @@ for (const {title, available, polish} of [
           // Simulate the old API flag on the last free listing too.
           requiresPaidBatch: !polish && available === 1,
           limits:polish ? {monthly:25} : {freeLifetime:5},
-          ...(!credits && !polish ? {reason:"free_lifetime_limit"} : {}),
+          ...(!credits ? {reason:unavailable ? "service_unavailable" : polish ? "monthly_limit" : "free_lifetime_limit"} : {}),
         }});
       });
     },
@@ -81,6 +82,16 @@ for (const {title, available, polish} of [
     expect(flow.cleanup).toHaveLength(0);
 
     await confirmPartial(page,start,true,message);
+    const plans = page.locator("#quickvint-toast.paywall.batch-checkout");
+    if (!unavailable) {
+      await expect(plans).toBeVisible({timeout:30000});
+      await expect(plans.locator(".al-interval")).toHaveCount(polish ? 0 : 3);
+      await expect(plans.locator(".al-checkout-field")).toHaveCount(0);
+      expect(credits).toBe(0);
+      expect((await savedBatch()).completedCount).toBe(available);
+      await plans.locator(".paywall-close").click();
+      await trigger.click();
+    }
     const resume = modal.locator("[data-batch-resume]");
     await expect(resume).toHaveText(polish ? "Wznów (1)" : "Resume 1 remaining",{timeout:30000});
     await expect(modal.locator(".batch-status")).toHaveText(polish
@@ -105,6 +116,10 @@ for (const {title, available, polish} of [
     await expect(page.locator("#quickvint-toast.paywall")).toBeHidden();
     if (!polish) return;
 
+    await resume.click();
+    await expect(plans).toBeVisible();
+    expect(requests.length).toBe(available);
+    await plans.locator(".paywall-close").click();
     await page.reload();
     await expect(modal.locator(".batch-title")).toHaveText("Oferty wstrzymane");
     await expect(modal.locator(".batch-subtitle")).toHaveText("2/3 gotowe");
