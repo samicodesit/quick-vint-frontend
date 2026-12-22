@@ -21,15 +21,15 @@ async function returnFromCheckout(popup, worker, sessionId) {
   await closed;
 }
 
-for (const {title,tier,skipFirst} of [
+for (const {title,tier,skipFirst,checkoutPath = "c"} of [
   {title:"Pro batch keeps Back selected through two one-credit pauses and automatically resumes both times",tier:"pro"},
-  {title:"member with pack credits can reopen all plans and continue Back after checkout",tier:"free"},
+  {title:"member with pack credits can reopen all plans and continue Back after /g/pay/ checkout",tier:"free",checkoutPath:"g"},
   {title:"skipped model job returns a credit before deciding whether the next Back pair can run",tier:"pro",skipFirst:true},
 ]) test(title, async () => {
   test.setTimeout(80000);
   const totalItems = skipFirst ? 2 : 3;
   const sessionId = "cs_test_pairBatch";
-  const checkout = "https://checkout.stripe.com/c/pay/"+sessionId;
+  const checkout = `https://checkout.stripe.com/${checkoutPath}/pay/${sessionId}`;
   let credits = 3, checkoutCount = 0, refunded = false;
   const debits = [];
   const flow = await openBatchJourney({

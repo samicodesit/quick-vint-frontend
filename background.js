@@ -3294,7 +3294,7 @@ chrome.tabs.onUpdated?.addListener((tabId, change) => {
 });
 async function rememberBatchCheckout(message, sender, url) {
   const checkout = new URL(url);
-  const sessionId = checkout.pathname.match(/^\/c\/pay\/(cs_[a-zA-Z0-9_]+)\/?$/)?.[1];
+  const sessionId = checkout.pathname.match(/^\/[cg]\/pay\/(cs_[a-zA-Z0-9_]+)\/?$/)?.[1];
   if (!sessionId || checkout.origin !== "https://checkout.stripe.com") return;
   const job = await getStoredBatchRecovery();
   if (!job || job.batchId !== message.resumeBatchId ||
