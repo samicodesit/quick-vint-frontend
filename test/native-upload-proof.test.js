@@ -8,6 +8,34 @@ const a = {}, b = {};
 const begin = (proof, file) => proof.begin("POST", endpoint, [file]);
 
 const file = bytes => new File([bytes], "same.jpg", { type: "image/jpeg" });
+const imageEndpoint = "https://api.vinted.pl/images/public/api/v2/images";
+const image = { result: "success", type: "item", id: "01_abc12_" + "Z".repeat(24) };
+test("item image IDs and legacy URLs both bind to the exact original selection", async () => {
+  const first = file("ab"), second = file("cd");
+  const proof = uploadProof([first, second], origin);
+  const finish = proof.begin("POST", imageEndpoint, [file("ab")]);
+  begin(proof, second)(200, receipt(1));
+  assert.equal(proof.accepted(), false);
+  await finish(200, image);
+  assert.deepEqual(proof.images(), ["vinted-image:" + image.id, receipt(1).url]);
+});
+test("image receipts reject cross-market routes, duplicates and mismatched responses", () => {
+  for (const bad of [image, { ...image, id: "" }, { ...image, id: "http://example.org" },
+    { ...image, id: image.id.replace("01", "02"), type: "avatar" },
+    { ...image, id: image.id.replace("01", "02"), result: "error" }, receipt(2)]) {
+    const proof = uploadProof([a,b], origin);
+    proof.begin("POST", imageEndpoint, [a])(200, image);
+    proof.begin("POST", imageEndpoint, [b])(200, bad);
+    assert.equal(proof.accepted(), false);
+  }
+  const proof = uploadProof([a], origin);
+  assert.equal(proof.begin("POST", imageEndpoint.replace(".pl", ".nl"), [a]), undefined);
+  assert.equal(proof.begin("POST", imageEndpoint.replace("api.", "www."), [a]), undefined);
+  begin(proof,a)(200,image);
+  assert.equal(proof.accepted(), false);
+  proof.begin("POST", imageEndpoint, [a])(429, image);
+  assert.equal(proof.rejected(), true);
+});
 test("wrapped files match by content even with equal sizes, repeated names and reversed completion", async () => {
   const p = uploadProof([file("ab"), file("cd")], "https://www.vinted.co.uk");
   const send = value => p.begin("POST", "https://core.vinted.co.uk/api/v2/photos", [value]);
