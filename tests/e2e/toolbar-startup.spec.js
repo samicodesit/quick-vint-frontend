@@ -165,11 +165,20 @@ test('signing out while model state is loading cannot reveal the old account con
   try {
     await f.controller.reload();
     await expect(f.controller.locator('#quickvint-model-control')).toHaveAttribute('aria-busy', 'true');
+    const previous = await f.controller.locator('#quickvint-model-control').elementHandle();
     await f.worker.evaluate(() => chrome.storage.local.remove('supabaseSession'));
-    await expect(f.controller.locator('#quickvint-model-control')).toHaveCount(0);
+    await expect.poll(() => previous.evaluate(element => element.isConnected)).toBe(false);
+    const guest = f.controller.locator('#quickvint-model-control');
+    await expect(guest).toHaveAttribute('aria-busy', 'false');
+    await expect(guest.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
     release();
-    await expect(f.controller.locator('#quickvint-signin-btn')).toBeVisible();
-    await expect(f.controller.locator('#quickvint-model-control')).toHaveCount(0);
+    await expect(f.controller.locator('#quickvint-gen-btn')).toBeVisible();
+    await f.controller.locator('#quickvint-more-btn').click();
+    await expect(f.controller.getByRole('dialog', { name: 'Help' }).getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+    await f.controller.keyboard.press('Escape');
+    await expect(guest.getByRole('switch')).toBeEnabled();
+    await expect(guest.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+    await expect(guest.locator('img[src*="old-account.invalid"]')).toHaveCount(0);
   } finally { release(); await f.close(); }
 });
 

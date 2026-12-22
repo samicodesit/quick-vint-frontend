@@ -44,7 +44,7 @@ test("failed journey startup waits for its owned browser to exit before profile 
           return child;
         },
       };
-      return require(name);
+      return require(name === "./isolated-install" ? "../tests/e2e/isolated-install" : name);
     },
   });
   vm.runInContext(source + "\nmodule.exports.launchJourneyBrowser = launchJourneyBrowser;", context);

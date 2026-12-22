@@ -32,8 +32,7 @@ async function resetPreview() {
     await flow.controller.setViewportSize({ width: 1280, height: 900 });
     flow.context.on("page", page => void page.setViewportSize({ width: 1280, height: 900 }).catch(() => {}));
     // Use the actual visible organizer, but leave the single Start action to the seller.
-    await flow.controller.locator("#quickvint-phone-btn").click();
-    await flow.controller.locator(".quickvint-upload-choice-multiple").click();
+    await flow.controller.locator("#quickvint-batch-btn").click();
     const modal = flow.controller.locator("#quickvint-batch-modal");
     await expect(modal.locator(".batch-photo")).toHaveCount(4);
     for (let group = 0; group < 2; group++) {

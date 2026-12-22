@@ -612,7 +612,7 @@ test("a real Generate action reports its auth block and same-input recovery with
     await flow.controller.locator("#quickvint-gen-btn").click();
     await expect.poll(() => flow.requests.length, { timeout: 35000 }).toBe(1);
     await expect(flow.controller.locator("#quickvint-gen-btn")).toHaveText(/Waiting for connection/);
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toHaveCount(0);
+    await expect(flow.controller.locator("#quickvint-signin-btn")).toHaveJSProperty("hidden", true);
     const blocked = await evidence(testInfo, flow, "action-blocked");
     const result = blocked.events.find(event => event.event === "auth_action_result" && event.context.resultStatus === "blocked");
     expect(result, "actual unauthorized Generate result needs an auth action record").toBeTruthy();
@@ -660,7 +660,7 @@ test("a user action joining a background refresh links to that one refresh", asy
     flow.releaseAuth();
     await expect.poll(() => flow.requests.length, { timeout: 35000 }).toBe(1);
     await expect(flow.controller.locator("#quickvint-gen-btn")).toHaveText(/Waiting for connection/);
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toHaveCount(0);
+    await expect(flow.controller.locator("#quickvint-signin-btn")).toHaveJSProperty("hidden", true);
     const data = await evidence(testInfo, flow, "shared-refresh");
     const starts = data.events.filter(event => event.event === "token_refresh_start" && event.context.entryPoint === "scheduled_refresh");
     expect(starts).toHaveLength(1);
@@ -771,7 +771,7 @@ test("unavailable telemetry cannot change auth, Generate output or retained phot
     expect(flow.requests[1].id).toBe(flow.requests[0].id);
     expect(flow.requests[1].rawBody).toBe(flow.requests[0].rawBody);
     await expect(flow.controller.locator('[data-testid="media-upload-grid"] img')).toHaveCount(1);
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toHaveCount(0);
+    await expect(flow.controller.locator("#quickvint-signin-btn")).toHaveJSProperty("hidden", true);
   } finally { await flow.close(); }
 });
 

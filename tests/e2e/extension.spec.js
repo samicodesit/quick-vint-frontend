@@ -1,3 +1,4 @@
+const { localOnlyArgs, closeInstallTab } = require("./isolated-install");
 const { installTelemetryHarness } = require("./telemetry-harness");
 const { openBatchJourney } = require("./batch-journey");
 const fs = require("node:fs");
@@ -9,14 +10,16 @@ const extensionPath = process.env.AUTOLISTER_EXTENSION_PATH
   : path.resolve(__dirname, "../..");
 const languageDefaultsPath = path.join(extensionPath, "language-defaults.js");
 const billingCatalogPath = path.join(extensionPath, "lib/billing-catalog.js");
+const batchCreditsPath = path.join(extensionPath, "lib/batch-credits.js");
+const batchCopyPath = path.join(extensionPath, "lib/batch-copy.js");
 const qrCodePath = path.join(extensionPath, "lib/qrcode.min.js");
 const contentScriptPath = path.join(extensionPath, "content.js");
 
-for (const locale of Object.keys(
-  require(path.join(extensionPath, "lib/shared-ui-copy.js")).billing,
-)) {
-  test("free-limit pricing experiment in " + locale, async ({ page }) => {
-    const copy = require(path.join(extensionPath, "lib/shared-ui-copy.js")).billing[locale];
+// Exercise the real listing and checkout flows once per layout. Check
+// every translation in one browser below without reloading the extension.
+const billingLocales = ["en", "de"];
+for (const locale of billingLocales) {
+  test("free-limit seller plans in " + locale, async ({ page }) => {
     const accountId = "123e4567-e89b-42d3-a456-426614174008";
     await page.setViewportSize({ width: 320, height: 844 });
     await page.route("https://autolister.app/api/generate", (route) =>
@@ -48,85 +51,35 @@ for (const locale of Object.keys(
       },
     });
     await page.locator("#quickvint-gen-btn").click();
-    const wall = page.locator("#quickvint-toast.combined-pricing");
-    await expect(wall.locator("h3")).toHaveText([
-      copy.monthlyPlans,
-      copy.oneTimeListingCredits,
-    ]);
-    await expect(wall.locator(".paywall-option:visible")).toHaveCount(6);
-    await expect(wall.locator(".paywall-renewal")).toBeVisible();
-    await expect(wall.locator(".paywall-option:disabled")).toHaveCount(0);
-    expect(
-      await wall.evaluate((el) =>
-        [el, ...el.querySelectorAll("button")]
-          .filter((node) => node.scrollWidth > node.clientWidth + 1)
-          .map((node) => [node.className, node.scrollWidth, node.clientWidth]),
-      ),
-    ).toEqual([]);
-    expect(
-      await wall
-        .locator(".once button")
-        .evaluateAll((buttons) =>
-          buttons.every(
-            (b) =>
-              b.querySelector(".paywall-option-main").getBoundingClientRect().bottom <=
-              b.querySelector(".paywall-option-side").getBoundingClientRect().top + 1,
-          ),
-        ),
-    ).toBe(true);
-    for (const [width, height] of [
-      [320, 568],
-      [390, 844],
-      [667, 375],
-      [768, 1024],
-      [1280, 860],
-    ]) {
-      await page.setViewportSize({ width, height });
-      await page.evaluate(
-        () =>
-          new Promise((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(resolve)),
-          ),
-      );
-      expect(
-        await wall.evaluate((el) => {
-          const box = el.getBoundingClientRect();
-          if (box.left < 0 || box.right > innerWidth + 1 || box.height > innerHeight + 1)
-            return { outer: box.toJSON(), viewport: [innerWidth, innerHeight] };
-          const collisions = [...el.querySelectorAll(".paywall-option")].filter((button) => {
-            const title = button.querySelector(".paywall-option-name"),
-              side = button.querySelector(".paywall-option-side");
-            const range = document.createRange();
-            range.selectNodeContents(title);
-            return ![...range.getClientRects()].every((rect) => {
-              const price = side.getBoundingClientRect();
-              return (
-                rect.right <= price.left + 1 ||
-                rect.bottom <= price.top + 1 ||
-                rect.top >= price.bottom - 1
-              );
-            });
-          });
-          return collisions.length
-            ? collisions.map((button) => button.textContent.trim())
-            : true;
-        }),
-        locale + " names or prices overlap at " + width + "x" + height,
-      ).toBe(true);
+    const wall = page.locator("#quickvint-toast.two-plans");
+    await expect(wall.locator(".al-row")).toHaveCount(2);
+    await expect(wall.locator(".al-buy")).toHaveCSS("background-color","rgb(17, 19, 21)");
+    await expect(wall.locator(".al-row")).toContainText(['25','250']);
+    await expect(wall.locator(".paywall-title")).toBeFocused();
+    await expect(wall.locator(".paywall-title")).toHaveCSS("outline-style", "none");
+    await expect(wall.locator(".al-wallet")).toBeHidden();
+    await page.keyboard.press("Tab");
+    await expect(wall.locator(":focus-visible")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(wall).toBeHidden();
+    const trigger=page.locator("#quickvint-gen-btn");
+    await trigger.press("Enter");
+    await expect(wall).toBeVisible();
+    const output=process.env.PAYWALL_QA_OUTPUT;
+    if(output&&locale==="en"){
+      await page.setViewportSize({width:1280,height:860});
+      await page.mouse.move(0,0);
+      await page.screenshot({path:path.join(output,"extension-new.png"),animations:"disabled"});
     }
-    const output = process.env.PAYWALL_QA_OUTPUT;
-    if (output && ["en", "nl"].includes(locale)) {
-      for (const width of [390, 1280]) {
-        await page.setViewportSize({ width, height: width === 390 ? 844 : 860 });
-        await wall.scrollIntoViewIfNeeded();
-        await page.mouse.move(0, 0);
-        await page.screenshot({
-          path: path.join(output, "extension-combined-" + locale + "-" + width + ".png"),
-          animations: "disabled",
-        });
-      }
-    }
-    await wall.locator('[data-paywall-option-index="1"]').press("Enter");
+    await wall.locator('[value="once"]').click();
+    await expect(wall.locator(".al-row")).toHaveCount(2);
+    await wall.locator('[value="annual"]').click();
+    await wall.locator('[value="pro"]').press("Enter");
+    await expect(wall.locator(".al-row")).toContainText(['30','275']);
+    if(output&&locale==="en")await page.screenshot({path:path.join(output,"extension-annual.png"),animations:"disabled"});
+    await expect(wall.locator(".seller-submit")).toHaveAccessibleName(/Pro/);
+    expect(await page.evaluate(()=>window.__extensionHarness.runtimeMessages.filter(m=>m.type==="CREATE_CHECKOUT"))).toEqual([]);
+    await wall.locator(".seller-submit").press("Enter");
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -141,13 +94,13 @@ for (const locale of Object.keys(
           checkoutType: "subscription",
           tier: "pro",
           source: "extension_paywall",
-          offerToken: "fixture-offer",
+          interval: "annual",
           expectedAccountId: accountId,
         },
       ]);
   });
 }
-test("free-limit pricing experiment control and price retry", async ({ page }) => {
+test("uses the fixed catalog if the old offer is unavailable", async ({ page }) => {
   const id = "123e4567-e89b-42d3-a456-426614174000";
   await page.route("https://autolister.app/api/generate", (route) =>
     route.fulfill({
@@ -168,13 +121,9 @@ test("free-limit pricing experiment control and price retry", async ({ page }) =
   });
   await page.locator("#quickvint-gen-btn").click();
   const wall = page.locator("#quickvint-toast.paywall");
-  const pro = wall.locator('[data-paywall-option-index="1"]');
-  await expect(pro).toContainText("Retry price");
-  await page.evaluate(() =>
-    chrome.storage.local.set({ __freeLimitQuote: { ok: true, eligible: false } }),
-  );
+  const pro = wall.locator('[value="pro"]');
   await pro.click();
-  await expect(pro).toContainText("9.99");
+  await expect(pro).toContainText("11.99");
   expect(
     await page.evaluate(() =>
       window.__extensionHarness.runtimeMessages.filter((m) => m.type === "CREATE_CHECKOUT"),
@@ -189,8 +138,9 @@ test("free-limit pricing experiment control and price retry", async ({ page }) =
         animations: "disabled",
       });
   }
-  await wall.getByRole("tab").nth(1).click();
-  await wall.locator('[data-paywall-option-index="5"]').click();
+  await wall.locator('[value="once"]').click();
+  await wall.locator('[value="credits_30"]').click();
+  await wall.locator(".seller-submit").click();
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -202,13 +152,51 @@ test("free-limit pricing experiment control and price retry", async ({ page }) =
         type: "CREATE_CHECKOUT",
         checkoutType: "credit_pack",
         tier: "credit_pack",
-        packId: "credits_100",
+        packId: "credits_30",
         source: "extension_paywall",
         expectedAccountId: id,
       },
     ]);
 });
-for (const locale of Object.keys(require(path.join(extensionPath, "lib/shared-ui-copy.js")).billing)) {
+test("all seller translations fit narrow screens and preserve the checkout selection", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.addScriptTag({ path: path.join(extensionPath, "lib/shared-ui-copy.js") });
+  const errors = await page.evaluate(async () => {
+    const shared = window.AutoListerSharedUiCopy;
+    const host = document.createElement("div");
+    host.style.width = "270px";
+    document.body.append(host);
+    const errors = [];
+    for (const [locale, copy] of Object.entries(shared.billing)) {
+      for (const id of ["paywall.pausedTitle", "paywall.pausedMessage", "paywall.pausedTrust", "support.contact"]) {
+        const value = shared.get(id, locale);
+        if (!value || value === id) errors.push({ locale, id });
+      }
+      const orders = [];
+      shared.mountSellerPlans(host, locale, "monthly", (id, mode) => orders.push([id, mode]));
+      for (const [mode, label, expected] of [
+        ["monthly", copy.monthly, "pro"],
+        ["annual", copy.annual, "pro"],
+        ["once", copy.oneTime, "credits_30"],
+      ]) {
+        const tab = host.querySelector(`[value="${mode}"]`);
+        tab.click();
+        const rows = host.querySelectorAll(".al-row");
+        if (tab.firstChild.textContent !== label || rows.length !== 2 || host.scrollWidth > host.clientWidth + 1)
+          errors.push({ locale, mode, reason: "layout" });
+        rows[1].click();
+        host.querySelector(".seller-submit").click();
+        await Promise.resolve();
+        const [item, interval] = orders.pop() || [];
+        if (item !== expected || interval !== mode) errors.push({ locale, mode, reason: "checkout" });
+      }
+    }
+    return errors;
+  });
+  expect(errors).toEqual([]);
+});
+
+for (const locale of billingLocales) {
   test(`shared pause copy renders in ${locale} without changing listing fields`, async ({ page }) => {
     const shared = require(path.join(extensionPath, "lib/shared-ui-copy.js"));
     await page.route("https://autolister.app/api/generate", route => route.fulfill({
@@ -254,21 +242,26 @@ test("Bloom sibling labels retain both language controls and their separate pref
   await expect(page.locator('[data-testid="description--input"]')).toHaveValue("Retained description");
 });
 
+async function loadExtensionAppearance(page) {
+  await page.addStyleTag({path:path.join(extensionPath,"lib/appearance.css")});
+  await page.addScriptTag({path:path.join(extensionPath,"lib/appearance.js")});
+}
+
 async function useActualPaywallIcon(page) {
-  const icon = "data:image/png;base64," + fs.readFileSync(path.join(extensionPath, "icons/icon48.png")).toString("base64");
+  const icon = "data:image/png;base64," + fs.readFileSync(path.join(extensionPath, "icons/arch48.png")).toString("base64");
   await page.evaluate(icon => {
     const originalGetURL = chrome.runtime.getURL;
-    chrome.runtime.getURL = asset => asset === "icons/icon48.png" ? icon : originalGetURL(asset);
+    chrome.runtime.getURL = asset => asset === "icons/arch48.png" ? icon : originalGetURL(asset);
   }, icon);
 }
 
 async function expectPaywallColumns(paywall) {
-  const cards = await paywall.locator('.paywall-option:visible').evaluateAll(elements => elements.map(element => {
-    const left = element.querySelector('.paywall-option-main').getBoundingClientRect();
-    const right = element.querySelector('.paywall-option-side').getBoundingClientRect();
-    const limits = element.querySelector('.paywall-option-limits')?.getBoundingClientRect();
-    const name = element.querySelector('.paywall-option-name').getBoundingClientRect();
-    return { leftRight: left.right, rightLeft: right.left, leftBottom: left.bottom, rightTop: right.top, limitsTop: limits?.top, nameBottom: name.bottom };
+  const cards = await paywall.locator('.al-row:visible').evaluateAll(elements => elements.map(element => {
+    const left = element.querySelector('.al-label').getBoundingClientRect();
+    const right = element.querySelector('.al-price').getBoundingClientRect();
+    const limits = element.querySelector('.al-label .al-detail')?.getBoundingClientRect();
+    const name = element.querySelector('.al-label').getBoundingClientRect();
+    return { leftRight: left.right, rightLeft: right.left, leftBottom: left.bottom, rightTop: right.top, limitsTop: limits?.top, nameBottom: name.top+parseFloat(getComputedStyle(element.querySelector(".al-label")).lineHeight) };
   }));
   for (const card of cards) {
     expect(card.rightLeft).toBeGreaterThan(card.leftRight);
@@ -382,6 +375,8 @@ test('unsuitable model-photo items show one quiet explanation without blocking t
  await expect(progress.getByRole('button')).toHaveCount(0);
  await expect(progress.locator('.mp-placeholder')).toHaveCount(0);
  await page.locator('[data-testid="title--input"]').fill('My patterned neck warmer');
+ await expect(page.locator("#al-back-option")).toBeHidden();
+ if(process.env.PAYWALL_QA_OUTPUT)await page.screenshot({path:path.join(process.env.PAYWALL_QA_OUTPUT,"unsupported-item.png"),animations:"disabled"});
  await modelPhotoScreen(page,'skipped');
  const languages=await page.evaluate(()=>Object.keys(AutoListerModelCopy.copy));
  for(const code of languages){
@@ -414,6 +409,165 @@ async function modelPhotoScreen(page,name){
   await page.screenshot({path:path.join(process.env.MODEL_PHOTO_SCREENSHOTS,`extension-${name}-${device}.png`),fullPage:!current});
  }
 }
+
+test("a single front photo finishes without waiting for a second upload", async ({page}) => {
+  await page.route("https://autolister.app/api/generate", route => {
+    expect(route.request().postDataJSON().includeBackPhoto).toBe(false);
+    return route.fulfill({ json: { title: "Dress", description: "Black dress", modelPhotos: {jobId:"11111111-2222-4333-8444-555555555555",status:"queued"} } });
+  });
+  await openContentHarness(page,null,{pageUrl:"https://www.vinted.co.uk/items/new",pageHtml:currentListingFixture,modelPhotos:true,listingTools:true});
+  await installModelPhotoHost(page);
+  await page.evaluate(() => Object.assign(window.__modelPhotoFixture, {
+    status:"ready", eligible:true, expectedPhotos:1, availableSlots:["primary"], sorting:true,
+  }));
+  await page.locator("#quickvint-gen-btn").click();
+  const panel = page.locator(".mp-preview-panel");
+  await expect(panel.locator(".mp-preview-count")).toHaveText("1/1");
+  await expect(panel.locator(".mp-preview-image:visible")).toHaveCount(1);
+  if(process.env.PAYWALL_QA_OUTPUT)await page.screenshot({path:path.join(process.env.PAYWALL_QA_OUTPUT,"front-only.png"),animations:"disabled"});
+  await panel.getByRole("button",{name:"Add model photos",exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>window.__modelPhotoFixture.actions.includes("attached"))).toBe(true);
+  expect(await page.evaluate(()=>window.__modelPhotoFixture.files.length)).toBe(1);
+});
+
+async function modelToolbarShot(page, name) {
+  if (!process.env.MODEL_TOOLBAR_OUTPUT) return;
+  await page.setViewportSize({width:1040,height:name === "phone-upload" ? 974 : 802});
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({path:path.join(process.env.MODEL_TOOLBAR_OUTPUT, "model-extension-" + name + ".png"), animations:"disabled"});
+  if (name === "enabled" || name === "free") {
+    await page.setViewportSize({width:390,height:844});
+    await page.locator("#quickvint-gen-btn").evaluate(el=>el.scrollIntoView({block:"center"}));
+    await page.screenshot({path:path.join(process.env.MODEL_TOOLBAR_OUTPUT, "model-extension-" + name + "-mobile.png"), animations:"disabled"});
+    await page.setViewportSize({width:1040,height:802});
+  }
+}
+
+test("free model setup is discoverable before spending the last listing", async ({page}) => {
+  await openContentHarness(page, {allowed:true, available:1}, {
+    pageUrl:"https://www.vinted.co.uk/items/new", pageHtml:currentListingFixture, modelPhotos:true, listingTools:true,
+  });
+  await installModelPhotoHost(page);
+  const control = page.locator("#quickvint-model-control");
+  const back = control.locator("#al-back-option");
+  const toggle = control.locator("#quickvint-model-toggle");
+  await expect(back.locator("input")).toBeDisabled();
+  await expect(back).toContainText("Needs 2 credits");
+  await expect(page.locator("#quickvint-gen-btn")).toContainText("1 credit");
+  await modelToolbarShot(page, "locked");
+  await toggle.click();
+  await expect(back).toBeHidden();
+  await page.evaluate(() => {
+    window.__modelPhotoFixture.noModel = true;
+    return AutoListerModels.request("test-user");
+  });
+  await expect(control).toContainText("Create for free");
+  expect((await control.boundingBox()).width).toBeLessThan(250);
+  await expect(back).toBeHidden();
+  await modelToolbarShot(page, "free");
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("button", {name:"Create and enable",exact:true})).toBeVisible();
+  await expect(page.locator(".um-modal .um-view")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toBeFocused();
+  await control.locator("#quickvint-model-btn").click();
+  await expect(page.locator(".um-modal .um-view")).toBeFocused();
+  await page.keyboard.press("Escape");
+});
+
+test("closing pending model setup protects the listing until the model is ready after reconnecting", async ({page}) => {
+  await openContentHarness(page, {allowed:true, available:1}, {
+    pageUrl:"https://www.vinted.co.uk/items/new", pageHtml:currentListingFixture, modelPhotos:true, listingTools:true,
+  });
+  await page.evaluate(() => {window.__modelPhotoFixture.noModel = true;});
+  await page.locator("#quickvint-model-btn").click();
+  for (const name of ["Female", "Brown", "Average", "Medium tan"])
+    await page.getByRole("radio", {name, exact:true}).check();
+  await page.getByRole("button", {name:"Create and enable",exact:true}).click();
+  await page.keyboard.press("Escape");
+  const generate = page.locator("#quickvint-gen-btn");
+  await expect(generate).toBeDisabled();
+  await page.evaluate(() => window.__modelPhotoFixture.finishSubmission());
+  await expect(generate).toBeDisabled();
+  await expect(page.locator("#al-model-hint")).toContainText("Creating your model");
+  await expect(page.locator("#al-back-option")).toBeHidden();
+  await expect(page.locator("#quickvint-model-toggle")).toBeHidden();
+  const control = page.locator("#quickvint-model-control");
+  expect((await control.boundingBox()).width).toBeLessThan(250);
+  await expect(control.locator("#quickvint-model-btn")).toHaveCSS("outline-style","none");
+  await modelToolbarShot(page, "creating");
+  await page.evaluate(() => {window.__modelPhotoFixture.offline = true;});
+  await expect(page.locator(".um-toolbar-error")).toBeVisible();
+  await expect(generate).toBeDisabled();
+  await page.evaluate(() => Object.assign(window.__modelPhotoFixture, {creating:false, offline:false}));
+  await expect(generate).toBeEnabled();
+  await expect(page.locator("#al-model-hint")).toHaveText("Front photo included");
+  await expect(page.locator("#al-back-option input")).toBeDisabled();
+  await expect(page.locator(".um-toolbar-error")).toBeHidden();
+});
+
+test("phone upload keeps the model controls together and restores them on close", async ({page}) => {
+  await openContentHarness(page, {allowed:true, available:3}, {
+    pageUrl:"https://www.vinted.co.uk/items/new", pageHtml:currentListingFixture, modelPhotos:true, listingTools:true,
+  });
+  const control = page.locator("#quickvint-model-control");
+  await chooseSinglePhoneUpload(page);
+  const modal = page.locator("#quickvint-phone-modal");
+  await modal.locator("#al-back-option input").check();
+  await expect(modal.locator(".generate-btn")).toContainText("2 credits");
+  await modelToolbarShot(page, "phone-upload");
+  await page.setViewportSize({width:375,height:812});
+  await expect(modal.locator(".generate-btn")).toContainText("2 credits");
+  await expect(modal.locator(".generate-btn .al-gen-cost")).toHaveCSS("flex-basis", "100%");
+  await expect(modal.locator("#quickvint-model-control")).toBeVisible();
+  await modal.locator("#quickvint-model-toggle").click();
+  await expect(modal.locator("#al-back-option")).toBeHidden();
+  await expect(modal.locator(".generate-btn")).toContainText("1 credit");
+  await modal.locator(".close-btn").click();
+  await expect(modal).toHaveCount(0);
+  await expect(control).toBeVisible();
+  await expect(page.locator("#quickvint-gen-btn")).toContainText("1 credit");
+});
+
+test("back photo is opt-in for one listing and clears after success",async({page})=>{
+  const inputs=[];
+  await page.route("https://autolister.app/api/generate",route=>{
+    inputs.push(route.request().postDataJSON());
+    return route.fulfill({json:{title:"Ready text",description:"Editable description"}});
+  });
+  await openContentHarness(page,{allowed:true, available:2},{pageUrl:"https://www.vinted.co.uk/items/new",pageHtml:currentListingFixture,modelPhotos:true,listingTools:true});
+  await installModelPhotoHost(page);
+  const back=page.locator("#al-back-option input");
+  await expect(page.locator("#quickvint-model-toggle")).toHaveAttribute("aria-checked","true");
+  await expect(back).toBeVisible();
+  await expect(back).not.toBeChecked();
+  await expect(page.locator("#al-model-hint")).toHaveText("Front photo included");
+  await expect(page.locator("#quickvint-gen-btn")).toContainText("1 credit");
+  await back.check();
+  await expect(page.locator("#quickvint-gen-btn")).toContainText("2 credits");
+  await modelToolbarShot(page, "enabled");
+  const generate = await page.locator("#quickvint-gen-btn").boundingBox();
+  const toggle = await page.locator("#quickvint-model-toggle").boundingBox();
+  const check = await back.boundingBox();
+  expect(toggle.y).toBeGreaterThanOrEqual(generate.y + generate.height);
+  expect(check.x).toBeGreaterThan(toggle.x + toggle.width);
+  expect(Math.abs(check.y + check.height/2 - toggle.y - toggle.height/2)).toBeLessThan(3);
+  const style = page.locator("#quickvint-style-btn");
+  await style.click();
+  const dialog = page.getByRole("dialog",{name:"Writing style"});
+  await expect(dialog).toBeVisible();
+  if (process.env.MODEL_TOOLBAR_OUTPUT) await page.screenshot({path:path.join(process.env.MODEL_TOOLBAR_OUTPUT,"model-extension-style.png")});
+  await page.keyboard.press("Escape");
+  await expect(style).toBeFocused();
+  await expect(back).toBeChecked();
+  await expect(page.locator("#quickvint-gen-btn")).toContainText("2 credits");
+  if(process.env.PAYWALL_QA_OUTPUT)await page.screenshot({path:path.join(process.env.PAYWALL_QA_OUTPUT,"extension-back.png"),animations:"disabled"});
+  await page.locator("#quickvint-gen-btn").click();
+  await expect(page.locator('[data-testid="title--input"]')).toHaveValue("Ready text");
+  expect(inputs[0].includeBackPhoto).toBe(true);
+  await expect(back).not.toBeChecked();
+});
 
 for(const scenario of ['native order','partial upload','unsupported order','partial upload without a Photos heading'])test(`model photos preserve originals and handle ${scenario}`,async({page})=>{
   const inputs=[];
@@ -1131,6 +1285,7 @@ async function loadExtension(options = {}) {
     channel: "chromium",
     headless: process.env.E2E_HEADED !== "1",
     args: [
+      ...localOnlyArgs,
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
     ],
@@ -1142,6 +1297,7 @@ async function loadExtension(options = {}) {
     serviceWorker = await context.waitForEvent("serviceworker");
   }
 
+  await closeInstallTab(serviceWorker);
   return { context, serviceWorker, userDataDir };
 }
 
@@ -1378,6 +1534,9 @@ function installChromeHarness(page, capacityResponse = null, initialStorage = {}
               expires_at: storage.supabaseSession?.expires_at,
               userId: storage.supabaseSession?.user?.id || null,
             };
+          } else if (message?.type === "PROXY_FETCH" && message.url.includes("action=guest-open")) {
+            const sessionId = new URL(message.url).searchParams.get("sessionId");
+            response = { ok: true, status: 201, data: { sessionId, v: 2, status: "open" } };
           } else if (message?.type === "GET_BATCH_CAPACITY") {
             if (capacityQueue.length) currentCapacity = capacityQueue.shift();
             response = currentCapacity?.runtimeError
@@ -1481,13 +1640,22 @@ function installChromeHarness(page, capacityResponse = null, initialStorage = {}
             return Promise.resolve();
           },
         },
-        onChanged: { addListener: (listener) => storageListeners.push(listener) },
+        onChanged: {
+          addListener: (listener) => storageListeners.push(listener),
+          removeListener(listener) {
+            const index = storageListeners.indexOf(listener);
+            if (index >= 0) storageListeners.splice(index, 1);
+          },
+        },
       },
     };
   }, { capacity: capacityResponse, initialStorage });
 }
 
 async function openContentHarness(page, capacityResponse = null, options = {}) {
+  if (options.expectAuthenticated === false) {
+    options = { pageUrl: "https://www.vinted.co.uk/items/new", listingTools:true, modelPhotos:true, ...options };
+  }
   const pageErrors = [];
   const consoleErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -1549,6 +1717,7 @@ async function openContentHarness(page, capacityResponse = null, options = {}) {
     });
   }
   await installChromeHarness(page, capacityResponse, options.initialStorage || {});
+  if (options.paywallAssets || options.modelPhotos) await loadExtensionAppearance(page);
   if (options.paywallAssets) {
     const typography = fs
       .readFileSync(path.join(extensionPath, "lib/typography.css"), "utf8")
@@ -1558,13 +1727,7 @@ async function openContentHarness(page, capacityResponse = null, options = {}) {
           "data:font/woff2;base64," + fs.readFileSync(path.join(extensionPath, file), "base64"),
       );
     await page.addStyleTag({ content: typography });
-    const logo =
-      "data:image/png;base64," +
-      fs.readFileSync(path.join(extensionPath, "icons/icon48.png"), "base64");
-    await page.evaluate((logo) => {
-      const getURL = chrome.runtime.getURL;
-      chrome.runtime.getURL = (asset) => (asset === "icons/icon48.png" ? logo : getURL(asset));
-    }, logo);
+    await useActualPaywallIcon(page);
     await page.evaluate(() => document.fonts.ready);
   }
   if (options.domCanaryConfig) {
@@ -1623,6 +1786,8 @@ async function openContentHarness(page, capacityResponse = null, options = {}) {
   }
   await page.addScriptTag({ path: path.join(extensionPath, "lib/shared-ui-copy.js") });
   await page.addScriptTag({ path: billingCatalogPath });
+  await page.addScriptTag({ path: batchCreditsPath });
+  await page.addScriptTag({ path: batchCopyPath });
   await page.addScriptTag({ path: languageDefaultsPath });
   await page.addScriptTag({ path: qrCodePath });
   await installTelemetryHarness(page, extensionPath);
@@ -1648,12 +1813,19 @@ async function openContentHarness(page, capacityResponse = null, options = {}) {
             if(f.failModelToggle)return {ok:false,status:500};
             f.modelEnabled=message.body.enabled;
           }
+          if (message.body?.action === "create") {
+            await new Promise(resolve => {f.finishSubmission = resolve;});
+            f.noModel = false;
+            f.creating = true;
+          }
+          if (f.offline) return {ok:false,status:503};
+          if (f.creating) return {ok:true,data:{enabled:false,listingPhotosAvailable:true,model:{state:"running"}}};
           return {ok:true,data:{enabled:f.modelEnabled!==false,listingPhotosAvailable:true,invitationState:'dismissed',model:f.noModel?null:{state:'ready',imageUrl:assets.model||png}}};
         }
         if(message.type==='LISTING_PHOTO_REQUEST'){
           (f.actions ||= []).push(message.action||'get');
           if(message.action==='retry'){f.status='generating';f.canRetry=false;}
-          return {ok:true,data:{jobId:'11111111-2222-4333-8444-555555555555',status:f.status,eligible:f.eligible,canRetry:f.canRetry,photos:(f.availableSlots||(f.status==='ready'?['primary','secondary']:[])).map(slot=>({slot,url:'https://images1.vinted.net/model-'+slot+'.jpg'}))}};
+          return {ok:true,data:{jobId:'11111111-2222-4333-8444-555555555555',status:f.status,expectedPhotos:f.expectedPhotos,eligible:f.eligible,canRetry:f.canRetry,photos:(f.availableSlots||(f.status==='ready'?['primary','secondary']:[])).map(slot=>({slot,url:'https://images1.vinted.net/model-'+slot+'.jpg'}))}};
         }
         if(message.type==='PROXY_FETCH'&&message.url.includes('/model-')){
           f.downloads.push(message.url);
@@ -1675,8 +1847,13 @@ async function openContentHarness(page, capacityResponse = null, options = {}) {
   await page.addScriptTag({ path: contentScriptPath });
   if (options.skipToolExpectation) return;
   if (options.expectAuthenticated === false) {
-    await expect(page.locator("#quickvint-signin-btn")).toBeVisible();
-    await expect(page.locator("#quickvint-gen-btn")).not.toBeVisible();
+    if (options.initialStorage.quickvintListingToolsCollapsed) {
+      await expect(page.locator(".quickvint-tools-compact")).toBeVisible();
+      return;
+    }
+    await expect(page.locator("#quickvint-gen-btn")).toContainText("Free draft");
+    await expect(page.locator("#quickvint-more-btn")).toBeVisible();
+    await expect(page.locator("#quickvint-signin-btn")).toBeHidden();
     return;
   }
   if (options.expectListingToolsCollapsed) {
@@ -1699,7 +1876,7 @@ async function openContentHarness(page, capacityResponse = null, options = {}) {
     );
   }
   await expect(page.locator("#quickvint-phone-btn")).toBeVisible();
-  await expect(page.locator("#quickvint-batch-btn")).toHaveCount(0);
+  await expect(page.locator("#quickvint-batch-btn")).toBeVisible();
   if (options.listingTools) {
     await expect(page.locator('#quickvint-style-btn')).toBeVisible();
     return;
@@ -1731,6 +1908,8 @@ async function openWardrobeEditHarness(page, itemId = "42", options = {}) {
   }
   await page.addScriptTag({ path: path.join(extensionPath, "lib/shared-ui-copy.js") });
   await page.addScriptTag({ path: billingCatalogPath });
+  await page.addScriptTag({ path: batchCreditsPath });
+  await page.addScriptTag({ path: batchCopyPath });
   await page.addScriptTag({ path: languageDefaultsPath });
   await installTelemetryHarness(page, extensionPath);
   await page.addScriptTag({ path: contentScriptPath });
@@ -1850,16 +2029,11 @@ async function openWardrobeHarness(
   });
   await page.addScriptTag({ path: path.join(extensionPath, "lib/shared-ui-copy.js") });
   await page.addScriptTag({ path: billingCatalogPath });
+  await page.addScriptTag({ path: batchCreditsPath });
+  await page.addScriptTag({ path: batchCopyPath });
   await page.addScriptTag({ path: languageDefaultsPath });
   await installTelemetryHarness(page, extensionPath);
   await page.addScriptTag({ path: contentScriptPath });
-}
-
-async function openPhoneChoice(page) {
-  await page.locator("#quickvint-phone-btn").click();
-  const modal = page.locator("#quickvint-upload-choice-modal");
-  await expect(modal).toBeVisible();
-  return modal;
 }
 
 function getCapacityRequestCount(page) {
@@ -1872,13 +2046,11 @@ function getCapacityRequestCount(page) {
 }
 
 async function chooseSinglePhoneUpload(page) {
-  const modal = await openPhoneChoice(page);
-  await modal.locator(".quickvint-upload-choice-single").click();
+  await page.locator("#quickvint-phone-btn").click();
 }
 
 async function chooseBatchUpload(page) {
-  const modal = await openPhoneChoice(page);
-  await modal.locator(".quickvint-upload-choice-multiple").click();
+  await page.locator("#quickvint-batch-btn").click();
 }
 
 async function expectNoHorizontalOverflow(page) {
@@ -2144,6 +2316,8 @@ async function openImageCompressionHarness(page, proxyResponse) {
   }, proxyResponse);
   await page.addScriptTag({ path: path.join(extensionPath, "lib/shared-ui-copy.js") });
   await page.addScriptTag({ path: billingCatalogPath });
+  await page.addScriptTag({ path: batchCreditsPath });
+  await page.addScriptTag({ path: batchCopyPath });
   await page.addScriptTag({ path: languageDefaultsPath });
   await installTelemetryHarness(page, extensionPath);
   await page.addScriptTag({ path: contentScriptPath });
@@ -2320,7 +2494,66 @@ test.describe("AutoLister extension smoke flows", () => {
     expect(events.every((event) => /^[0-9a-f-]{36}$/i.test(event.id))).toBe(true);
   });
 
-  test("does not expose listing-tools collapse UI while signed out", async ({ page }) => {
+  test.describe("guest photo controls on touch screens", () => {
+    test.use({hasTouch:true,viewport:{width:375,height:812}});
+    test("tap, close and reopen the QR dialog before switching to batch preview", async ({page}) => {
+      await openContentHarness(page,null,{expectAuthenticated:false,initialStorage:{supabaseSession:null,userProfile:null},pageHtml:currentListingFixture});
+      const add=page.locator("#quickvint-phone-btn");
+      const dialog=page.locator("#quickvint-phone-modal");
+      await add.tap();
+      await expect(dialog.locator("h3")).toBeFocused();
+      await expect(dialog.locator("#qr-code")).toBeVisible();
+      await expect(dialog.locator(".instruction")).toHaveText("Expires in 15 minutes.");
+      await expect(dialog).not.toContainText("Sign in");
+      await dialog.locator(".close-x").tap();
+      await expect(add).toBeFocused();
+      await add.tap();
+      await expect(dialog.locator("h3")).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(dialog.locator(".close-btn")).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(dialog.locator(".close-x")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(add).toBeFocused();
+      await expectNoHorizontalOverflow(page);
+      const batch = page.locator("#quickvint-batch-btn");
+      await batch.tap();
+      await expect(page.locator("#quickvint-batch-title")).toBeFocused();
+      await expect(page.locator("#quickvint-batch-modal .batch-subtitle")).toContainText(/free/i);
+      await expect(page.locator("#quickvint-upload-choice-modal, #quickvint-phone-modal")).toHaveCount(0);
+      await page.locator(".batch-close").tap();
+      await expect(batch).toBeFocused();
+      expect(await page.evaluate(() => window.__extensionHarness.runtimeMessages
+        .filter(m => ["OPEN_POPUP", "OPEN_AUTH_TAB"].includes(m.type)).length)).toBe(0);
+    });
+  });
+
+  test("tour clears the native picker on a partly filled listing", async ({ page }) => {
+    await openContentHarness(page, null, {
+      expectAuthenticated:false, initialStorage:{supabaseSession:null,userProfile:null},
+      pageHtml:currentListingFixture,
+    });
+    await page.locator("#quickvint-more-btn").click();
+    await page.locator("#quickvint-tour-replay").click();
+    const tour = page.locator("#quickvint-listing-tour");
+    await expect(tour).toBeVisible();
+    for (const width of [1024, 390]) {
+      await page.setViewportSize({width,height:844});
+      await expect.poll(() => page.evaluate(() => {
+        const box = s => document.querySelector(s).getBoundingClientRect();
+        const native = box(".native-photo-upload"), card = box(".al-tour-card");
+        const target = box(".al-tour-target");
+        const gap = Math.max(target.left-card.right,card.left-target.right,
+          card.top-target.bottom,target.top-card.bottom);
+        return Math.abs(gap-12)<1 && (card.right<=native.left || card.left>=native.right ||
+          card.bottom<=native.top || card.top>=native.bottom);
+      })).toBe(true);
+    }
+    await page.keyboard.press("Escape");
+    await expect(tour).toHaveCount(0);
+  });
+
+  test("guests can reopen the same collapsed toolbar", async ({ page }) => {
     await openContentHarness(page, null, {
       expectAuthenticated: false,
       initialStorage: {
@@ -2330,8 +2563,9 @@ test.describe("AutoLister extension smoke flows", () => {
       },
     });
 
+    await page.locator(".quickvint-tools-compact").click();
     await expect(page.locator(".quickvint-tools")).not.toHaveClass(/is-collapsed/);
-    await expect(page.locator(".quickvint-tools-collapse")).toBeHidden();
+    await expect(page.locator("#quickvint-gen-btn")).toContainText("Free draft");
     await expect(page.locator(".quickvint-tools-compact")).toBeHidden();
   });
 
@@ -2578,7 +2812,7 @@ test.describe("AutoLister extension smoke flows", () => {
     }, { dataUrl: tinyPngDataUrl, fileCount });
   }
 
-  test("hides listing tools and saved-note edit control while signed out", async ({
+  test("guests can edit a saved note in Writing style", async ({
     page,
   }) => {
     await openContentHarness(page, null, {
@@ -2590,12 +2824,13 @@ test.describe("AutoLister extension smoke flows", () => {
     });
 
     await expect(page.locator(".quickvint-note-control")).not.toBeVisible();
+    await page.locator("#quickvint-style-btn").click();
     await expect(
       page.locator("#quickvint-description-footer-edit-btn"),
-    ).not.toBeVisible();
+    ).toBeVisible();
     await expect(
       page.locator("#quickvint-description-footer-btn"),
-    ).not.toBeVisible();
+    ).toBeVisible();
   });
 
   test("opens the full sign-in tab from an iPhone", async ({ page }) => {
@@ -2609,6 +2844,7 @@ test.describe("AutoLister extension smoke flows", () => {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
     });
 
+    await page.locator("#quickvint-more-btn").click();
     await page.locator("#quickvint-signin-btn").click();
 
     await expect
@@ -2634,6 +2870,7 @@ test.describe("AutoLister extension smoke flows", () => {
       orionTouchDevice: true,
     });
 
+    await page.locator("#quickvint-more-btn").click();
     await page.locator("#quickvint-signin-btn").click();
 
     await expect
@@ -2656,6 +2893,7 @@ test.describe("AutoLister extension smoke flows", () => {
       },
     });
 
+    await page.locator("#quickvint-more-btn").click();
     await page.locator("#quickvint-signin-btn").click();
 
     await expect
@@ -2682,6 +2920,7 @@ test.describe("AutoLister extension smoke flows", () => {
       [
         "#quickvint-gen-btn",
         "#quickvint-phone-btn",
+        "#quickvint-batch-btn",
         "#quickvint-report-btn",
       ].map((selector) => page.locator(selector).boundingBox()),
     );
@@ -2780,7 +3019,7 @@ test.describe("AutoLister extension smoke flows", () => {
     await expectNoHorizontalOverflow(page);
   });
 
-  test("keeps a tall stable batch frame through every phase", async ({
+  test("keeps batch sources compact and a stable tall frame for organizing and generating", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -2806,9 +3045,10 @@ test.describe("AutoLister extension smoke flows", () => {
       });
 
     const sourceFrame = await measureFrame();
-    expect(sourceFrame.height).toBeGreaterThanOrEqual(760);
-    expect(sourceFrame.bodyHeight).toBeGreaterThanOrEqual(680);
-    expect(Math.abs(sourceFrame.footerGap)).toBeLessThanOrEqual(1);
+    await expect(modal.locator(".batch-actions")).toBeHidden();
+    await expectInsideViewport(page, "#quickvint-batch-modal .batch-close");
+    await expectInsideViewport(page, "#quickvint-batch-modal .batch-choose-folder");
+    expect(sourceFrame.height).toBeLessThanOrEqual(540);
     const sourceGeometry = await modal.evaluate((root) => {
       const panels = Array.from(root.querySelectorAll(".batch-source-panel"));
       return {
@@ -2821,6 +3061,8 @@ test.describe("AutoLister extension smoke flows", () => {
       };
     });
     expect(Math.max(...sourceGeometry.panelHeights)).toBeLessThanOrEqual(430);
+    expect(sourceFrame.bodyHeight - Math.max(...sourceGeometry.panelHeights)).toBeGreaterThanOrEqual(0);
+    expect(sourceFrame.bodyHeight - Math.max(...sourceGeometry.panelHeights)).toBeLessThanOrEqual(24);
     expect(sourceGeometry.dropzoneHeight).toBeLessThanOrEqual(270);
 
     await setupReadyPhoneUploadWithDelayedThumbnails(
@@ -2834,7 +3076,7 @@ test.describe("AutoLister extension smoke flows", () => {
 
     const organizingFrame = await measureFrame();
     expect(Math.abs(organizingFrame.width - sourceFrame.width)).toBeLessThanOrEqual(1);
-    expect(Math.abs(organizingFrame.height - sourceFrame.height)).toBeLessThanOrEqual(1);
+    expect(organizingFrame.height).toBeGreaterThanOrEqual(760);
     expect(organizingFrame.reviewHeight).toBeGreaterThanOrEqual(520);
     expect(Math.abs(organizingFrame.footerGap)).toBeLessThanOrEqual(1);
 
@@ -2847,7 +3089,7 @@ test.describe("AutoLister extension smoke flows", () => {
 
     const generatingFrame = await measureFrame();
     expect(Math.abs(generatingFrame.width - sourceFrame.width)).toBeLessThanOrEqual(1);
-    expect(Math.abs(generatingFrame.height - sourceFrame.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(generatingFrame.height - organizingFrame.height)).toBeLessThanOrEqual(1);
     expect(Math.abs(generatingFrame.footerGap)).toBeLessThanOrEqual(1);
 
     await page.setViewportSize({ width: 390, height: 844 });
@@ -2880,7 +3122,8 @@ test.describe("AutoLister extension smoke flows", () => {
     });
     await expectInsideViewport(page, "#quickvint-batch-modal .batch-choose-files");
     await expectInsideViewport(page, "#quickvint-batch-modal .batch-choose-folder");
-    await expectInsideViewport(page, "#quickvint-batch-modal .batch-actions");
+    await expectInsideViewport(page, "#quickvint-batch-modal .batch-close");
+    await expect(modal.locator(".batch-actions")).toBeHidden();
   });
 
   test("shows phone and computer batch sources without another chooser", async ({
@@ -3712,64 +3955,39 @@ test.describe("AutoLister extension smoke flows", () => {
     storage.releaseUploads();
   });
 
-  test("opens a simple phone upload chooser with clear copy and available listings", async ({
-    page,
-  }) => {
+  test("offers separate phone and batch actions without obscuring a listing on narrow screens", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openContentHarness(page, { allowed: true, available: 12 });
-
-    await expect(page.locator("#quickvint-phone-btn .quickvint-phone-new-badge")).toHaveCount(0);
-    const modal = await openPhoneChoice(page);
-    await expect(modal.locator(".quickvint-upload-choice-title")).toHaveText(
-      "How many items do you want to sell?",
-    );
-    await expect(modal.locator(".quickvint-upload-choice-capacity")).toHaveText(
-      "12 listings available",
-    );
-    expect(
-      await modal.locator(".quickvint-upload-choice-capacity").evaluate((element) => {
-        const style = getComputedStyle(element);
-        return {
-          color: style.color,
-          fontSize: style.fontSize,
-          fontWeight: style.fontWeight,
-        };
-      }),
-    ).toEqual({
-      color: "rgb(51, 65, 85)",
-      fontSize: "14px",
-      fontWeight: "700",
+    await openContentHarness(page, { allowed: true, available: 12 }, {
+      pageUrl: "https://www.vinted.co.uk/items/new", pageHtml: currentListingFixture, listingTools: true,
     });
-    await expect(modal).not.toContainText(/daily|monthly|extra credit/i);
-    await expect(modal.locator(".quickvint-upload-choice-single")).toContainText(
-      "1 item",
-    );
-    await expect(modal.locator(".quickvint-upload-choice-single")).toContainText(
-      "Send photos from your phone",
-    );
-    await expect(modal.locator(".quickvint-upload-choice-multiple")).toContainText(
-      "Multiple items",
-    );
-    await expect(modal.locator(".quickvint-upload-choice-multiple")).toContainText(
-      "Create new listings. This listing will not change.",
-    );
-    await expect(modal.locator(".quickvint-upload-choice-art img")).toHaveCount(2);
-    await expect(
-      modal.locator(".quickvint-upload-choice-single img"),
-    ).toHaveAttribute("src", /quickvint-upload-single\.jpg/);
-    await expect(
-      modal.locator(".quickvint-upload-choice-multiple img"),
-    ).toHaveAttribute("src", /quickvint-upload-multiple\.jpg/);
-    const artBox = await modal
-      .locator(".quickvint-upload-choice-art")
-      .first()
-      .evaluate((element) => {
-        const rect = element.getBoundingClientRect();
-        return { width: rect.width, height: rect.height };
-      });
-    expect(Math.abs(artBox.width - artBox.height)).toBeLessThanOrEqual(2);
-    await expectInsideViewport(page, "#quickvint-upload-choice-modal .quickvint-upload-choice-card");
+    const phone = page.locator("#quickvint-phone-btn");
+    const batch = page.locator("#quickvint-batch-btn");
+    for (const [action, label] of [[phone, "Phone"], [batch, "Batch"]]) {
+      await expect(action).toHaveAccessibleName(label);
+      await expect(action).toHaveAttribute("aria-haspopup", "dialog");
+      await expect(action.locator("svg")).toBeVisible();
+      await expect(action.locator(".quickvint-phone-new-badge")).toHaveCount(0);
+    }
+    const p = await phone.boundingBox();
+    const b = await batch.boundingBox();
+    expect(p.x + p.width).toBeLessThanOrEqual(b.x);
+    expect(Math.abs(p.y - b.y)).toBeLessThan(2);
+    await expectInsideViewport(page, "#quickvint-photo-tools");
     await expectNoHorizontalOverflow(page);
+    const title = page.getByTestId("title--input");
+    await title.fill("Unfinished listing");
+    await phone.click();
+    await expect(page.locator("#quickvint-phone-modal #qr-code")).toBeVisible();
+    await expect(page.locator("#quickvint-upload-choice-modal, #quickvint-batch-modal")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(phone).toBeFocused();
+    await batch.click();
+    await expect(page.locator("#quickvint-batch-modal .batch-source-computer")).toBeVisible();
+    await expect(page.locator("#quickvint-upload-choice-modal, #quickvint-phone-modal")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(batch).toBeFocused();
+    await expect(title).toHaveValue("Unfinished listing");
+    expect(await getCapacityRequestCount(page)).toBe(2);
   });
 
   test("keeps the batch source header free of availability copy", async ({
@@ -3779,9 +3997,9 @@ test.describe("AutoLister extension smoke flows", () => {
       emptyListing: true,
     });
 
-    const chooser = await openPhoneChoice(page);
-    await chooser.locator(".quickvint-upload-choice-multiple").click();
+    await chooseBatchUpload(page);
     const batch = page.locator("#quickvint-batch-modal");
+    await expect(batch).toBeVisible();
 
     await expect(batch.locator(".batch-availability")).toHaveCount(0);
     await expect(batch).not.toContainText("12 listings available");
@@ -3854,10 +4072,10 @@ test.describe("AutoLister extension smoke flows", () => {
   });
 
   for (const [mode, selector, destination] of [
-    ["single", ".quickvint-upload-choice-single", "#quickvint-phone-modal"],
-    ["batch", ".quickvint-upload-choice-multiple", "#quickvint-batch-modal"],
+    ["single", "#quickvint-phone-btn", "#quickvint-phone-modal"],
+    ["batch", "#quickvint-batch-btn", "#quickvint-batch-modal"],
   ]) {
-    test(`keeps the chooser visible while starting ${mode} phone upload`, async ({
+    test(`keeps the direct ${mode} button visible and busy while opening one upload`, async ({
       page,
     }) => {
       await openContentHarness(page, { allowed: true, available: 10 });
@@ -3867,6 +4085,11 @@ test.describe("AutoLister extension smoke flows", () => {
           if (message?.type === "PROXY_FETCH") {
             const url = new URL(message.url);
             if (url.searchParams.get("action") === "open") {
+              window.__uploadOpens ??= [];
+              window.__uploadOpens.push({
+                mode: url.searchParams.get("mode"),
+                access: message.options.headers["x-autolister-batch-access"] || null,
+              });
               window.__releasePhoneOpen = () =>
                 callback?.({ ok: true, status: 201, data: { status: "open" } });
               return;
@@ -3876,51 +4099,49 @@ test.describe("AutoLister extension smoke flows", () => {
         };
       });
 
-      const modal = await openPhoneChoice(page);
+      const trigger = page.locator(selector);
+      const label = mode === "batch" ? "Batch" : "Phone";
+      await trigger.click();
+      await expect.poll(() => page.evaluate(() => typeof window.__releasePhoneOpen)).toBe("function");
+      await expect(trigger).toBeVisible();
+      await expect(trigger).toBeDisabled();
+      await expect(trigger).toHaveAttribute("aria-busy", "true");
+      await expect(trigger).toHaveAccessibleName(label);
+      // While one request is pending the other control cannot start a second session.
+      await page.locator(mode === "batch" ? "#quickvint-phone-btn" : "#quickvint-batch-btn").click();
       expect(await getCapacityRequestCount(page)).toBe(1);
-
-      await modal.locator(selector).click();
-      await expect(modal).toBeVisible();
-      await expect(modal).toHaveClass(/is-pending/);
-      await expect(
-        modal.locator(".quickvint-upload-choice-pending"),
-      ).toContainText(
-        mode === "batch" ? "Starting batch upload…" : "Starting phone upload…",
-      );
-      await expect(
-        modal.locator(".quickvint-upload-choice-option:disabled"),
-      ).toHaveCount(2);
+      await expect(page.locator("#quickvint-upload-choice-modal")).toHaveCount(0);
       await expect(page.locator(destination)).toHaveCount(0);
 
       await page.evaluate(() => window.__releasePhoneOpen());
       await expect(page.locator(destination)).toBeVisible();
+      await expect(trigger).toBeEnabled();
+      await expect(trigger).not.toHaveAttribute("aria-busy", "true");
+      await expect(trigger).toHaveAccessibleName(label);
+      expect(await page.evaluate(() => window.__uploadOpens)).toEqual([
+        { mode, access: mode === "batch" ? "preview-v1" : null },
+      ]);
       await expect(page.locator("#quickvint-upload-choice-modal")).toHaveCount(0);
       expect(await getCapacityRequestCount(page)).toBe(1);
     });
   }
 
-  test("localizes the phone upload chooser", async ({ page }) => {
+  test("localizes both direct upload actions and their dialogs", async ({ page }) => {
     await openContentHarness(page, { allowed: true, available: 10 }, {
+      pageUrl: "https://www.vinted.nl/items/new", pageHtml: currentListingFixture, listingTools: true, modelPhotos: true,
       initialStorage: {
         selectedLanguage: "nl",
         selectedTitleLanguage: "en",
         selectedDescriptionLanguage: "en",
       },
     });
-
-    const modal = await openPhoneChoice(page);
-    await expect(modal.locator(".quickvint-upload-choice-title")).toHaveText(
-      "Hoeveel items wil je verkopen?",
-    );
-    await expect(modal.locator(".quickvint-upload-choice-single")).toContainText(
-      "1 item",
-    );
-    await expect(modal.locator(".quickvint-upload-choice-single")).toContainText(
-      "Verstuur foto's vanaf je telefoon",
-    );
-    await expect(modal.locator(".quickvint-upload-choice-multiple")).toContainText(
-      "Nieuwe advertenties maken. Deze advertentie verandert niet.",
-    );
+    await expect(page.locator("#quickvint-phone-btn")).toHaveAccessibleName("Telefoon");
+    await expect(page.locator("#quickvint-batch-btn")).toHaveAccessibleName("Batch");
+    await chooseSinglePhoneUpload(page);
+    await expect(page.locator("#quickvint-phone-modal .subtitle")).toHaveText("Scan met je camera");
+    await page.locator("#quickvint-phone-modal .close-x").click();
+    await chooseBatchUpload(page);
+    await expect(page.locator("#quickvint-batch-modal .batch-title")).toHaveText("Meerdere items");
   });
 
   test("keeps language menus inside an Orion phone viewport", async ({ page }) => {
@@ -3959,6 +4180,7 @@ test.describe("AutoLister extension smoke flows", () => {
       [
         "#quickvint-gen-btn",
         "#quickvint-phone-btn",
+        "#quickvint-batch-btn",
         "#quickvint-report-btn",
       ].map((selector) => page.locator(selector).boundingBox()),
     );
@@ -4005,6 +4227,8 @@ test.describe("AutoLister extension smoke flows", () => {
         "lib/listing-model-photos.js",
         "lib/listing-photo-client.js",
         "lib/listing-photo-actions.js",
+        "lib/batch-credits.js",
+        "lib/batch-copy.js",
         "lib/batch-photo-confirmation.js",
         "lib/listing-tools-copy.js",
         "lib/listing-tools-icons.js",
@@ -4246,6 +4470,7 @@ test.describe("AutoLister extension smoke flows", () => {
       await page.goto("https://www.vinted.com/items/new", {
         waitUntil: "domcontentloaded",
       });
+      await page.locator("#quickvint-more-btn").click();
       await expect(page.locator("#quickvint-signin-btn")).toBeVisible();
 
       const signInPagePromise = context.waitForEvent("page", {
@@ -4540,6 +4765,8 @@ test.describe("AutoLister extension smoke flows", () => {
           email: "seller@example.com",
           source: "extension_paywall",
           tier: "pro",
+          interval: "monthly",
+          catalog: "seller_v2",
         },
       ]);
     } finally {
@@ -8080,7 +8307,7 @@ test.describe("AutoLister extension smoke flows", () => {
     await expect(page.locator("#quickvint-phone-modal")).toHaveCount(0);
     await expect(page.locator("#quickvint-toast.paywall")).toBeVisible();
     await expect(page.locator("#quickvint-toast.paywall")).toContainText(
-      "You’ve used all 5 free listings",
+      "List more, faster",
     );
   });
 
@@ -8305,7 +8532,7 @@ test.describe("AutoLister extension smoke flows", () => {
 
     await page.locator("#quickvint-gen-btn").click();
     await expect(page.locator("#quickvint-toast.paywall")).toContainText(
-      "You’ve used all 5 free listings",
+      "List more, faster",
     );
     await expect(page.locator("#quickvint-toast.paywall")).toBeVisible();
     await useActualPaywallIcon(page);
@@ -8371,15 +8598,16 @@ test.describe("AutoLister extension smoke flows", () => {
 
     await page.locator("#quickvint-gen-btn").click();
     await expect(page.locator("#quickvint-toast.paywall")).toContainText(
-      "Daily limit reached",
+      "Acheter des crédits",
     );
+    await expect(page.locator("#quickvint-toast .al-interval")).toHaveCount(0);
     await page.locator("#quickvint-toast .paywall-close").click();
 
     const offer = page.locator("#quickvint-limit-followup-modal");
     await expect(offer).toBeVisible();
     await expect(offer).toContainText("Limite quotidienne Starter atteinte");
     await expect(offer).toContainText("Your limit resets tomorrow");
-    await expect(offer).toContainText("Pro gives you 25/day and 250/month");
+    await expect(offer).toContainText("Monthly Pro includes 250 credits");
     await expect(offer).toContainText("Upgrade to Pro");
     await expect(offer).not.toContainText("LISTFASTER20");
     await offer.locator(".quickvint-limit-primary").click();
@@ -8434,8 +8662,9 @@ test.describe("AutoLister extension smoke flows", () => {
 
     await page.locator("#quickvint-gen-btn").click();
     await expect(page.locator("#quickvint-toast.paywall")).toContainText(
-      "Monthly limit reached",
+      "Buy credits",
     );
+    await expect(page.locator("#quickvint-toast .al-interval")).toHaveCount(0);
     await page.locator("#quickvint-toast .paywall-close").click();
     await page.waitForTimeout(100);
 
@@ -8498,8 +8727,8 @@ test.describe("AutoLister extension smoke flows", () => {
     if (process.env.BILLING_QA_OUTPUT) await useActualPaywallIcon(page);
     await page.locator("#quickvint-gen-btn").click();
     const paywall = page.locator("#quickvint-toast.paywall");
-    await expect(paywall.getByRole("tab", { name: "Monthly", exact: true })).toHaveAttribute("aria-selected", "true");
-    await expect(paywall).toContainText("€0.053");
+    await expect(paywall.locator('[value="monthly"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(paywall).toContainText("25 credits/month");
     await expectPaywallColumns(paywall);
     const bounds = await paywall.boundingBox();
     expect(bounds.x + bounds.width).toBeLessThanOrEqual((await page.viewportSize()).width);
@@ -8513,12 +8742,12 @@ test.describe("AutoLister extension smoke flows", () => {
       }
       await page.setViewportSize(originalViewport);
     }
-    await paywall.getByRole("tab", { name: "One-time", exact: true }).click();
-    await expect(paywall.locator('.paywall-option:visible')).toHaveCount(3);
-    await expect(paywall.locator('.paywall-option:visible')).toContainText(["€5.99", "€9.99", "€16.99"]);
+    await paywall.locator('[value="once"]').click();
+    await expect(paywall.locator('.al-row:visible')).toHaveCount(2);
+    await expect(paywall.locator('.al-row:visible')).toContainText(["€2.99", "€6.99"]);
     if (process.env.BILLING_QA_OUTPUT) await paywall.screenshot({ path: path.join(process.env.BILLING_QA_OUTPUT, "extension-once-en.jpg") });
-    await paywall.getByRole("button", { name: /50 listing credits/ }).click();
-    await expect.poll(() => page.evaluate(() => window.__extensionHarness.runtimeMessages.filter(message => message.type === "CREATE_CHECKOUT"))).toEqual([{ type: "CREATE_CHECKOUT", checkoutType: "credit_pack", tier: "credit_pack", packId: "credits_50", source: "extension_paywall" }]);
+    await paywall.locator('[value="credits_30"]').click();await paywall.locator(".seller-submit").click();
+    await expect.poll(() => page.evaluate(() => window.__extensionHarness.runtimeMessages.filter(message => message.type === "CREATE_CHECKOUT"))).toEqual([{ type: "CREATE_CHECKOUT", checkoutType: "credit_pack", tier: "credit_pack", packId: "credits_30", source: "extension_paywall", expectedAccountId: "test-user" }]);
   });
 
   test("resets scroll when reopening the paywall", async ({ page }) => {
@@ -8547,12 +8776,12 @@ test.describe("AutoLister extension smoke flows", () => {
       await page.locator("#quickvint-gen-btn").click();
       const paywall = page.locator("#quickvint-toast.paywall");
       await expect(paywall).toBeVisible();
-      const tabs = paywall.getByRole("tab");
+      const tabs = paywall.locator(".al-interval");
       const translated = require(billingCatalogPath).getCopy(language);
-      await expect(paywall.locator(".paywall-title")).toHaveText(translated.freeLimitTitle.replace("{limit}", "5"));
-      await expect(paywall.locator(".paywall-message")).toHaveText(translated.freeLimitMessage);
+      await expect(paywall.locator(".paywall-title")).toHaveText(translated.sellerTitle);
+      await expect(paywall.locator(".al-benefits")).toContainText(translated.listingBenefit);
       await expect(tabs.first()).toHaveText(translated.monthly);
-      await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+      await expect(tabs.first()).toHaveAttribute("aria-pressed", "true");
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         await expectPaywallColumns(paywall);
@@ -8560,8 +8789,8 @@ test.describe("AutoLister extension smoke flows", () => {
       }
       if (process.env.BILLING_QA_OUTPUT && ["fr", "de", "el"].includes(language)) await paywall.screenshot({ path: path.join(process.env.BILLING_QA_OUTPUT, `extension-monthly-${language}-390.jpg`) });
       await tabs.first().press("ArrowRight");
-      await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
-      await expect(paywall.locator('.paywall-option:visible')).toHaveCount(3);
+      await expect(tabs.nth(1)).toHaveAttribute("aria-pressed", "true");
+      await expect(paywall.locator('.al-row:visible')).toHaveCount(2);
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         await expectPaywallColumns(paywall);
@@ -8601,9 +8830,10 @@ test.describe("AutoLister extension smoke flows", () => {
 
     await page.locator("#quickvint-gen-btn").click();
     await expect(page.locator("#quickvint-toast.paywall")).toContainText(
-      "You’ve used all 5 free listings",
+      "List more, faster",
     );
-    await page.locator('[data-paywall-option-index="1"]').click();
+    await page.locator('#quickvint-toast [value="pro"]').click();
+    await page.locator('#quickvint-toast .seller-submit').click();
 
     await expect
       .poll(() =>
@@ -8618,7 +8848,7 @@ test.describe("AutoLister extension smoke flows", () => {
         {
           type: "CREATE_CHECKOUT",
           checkoutType: "subscription",
-          tier: "pro",
+          tier: "pro", interval:"monthly", expectedAccountId: "test-user",
           source: "extension_paywall",
         },
       ]);
@@ -8676,9 +8906,10 @@ test.describe("AutoLister extension smoke flows", () => {
 
     await page.locator("#quickvint-gen-btn").click();
     await expect(page.locator("#quickvint-toast.paywall")).toContainText(
-      "You’ve used all 5 free listings",
+      "List more, faster",
     );
-    await page.locator('[data-paywall-option-index="1"]').click();
+    await page.locator('#quickvint-toast [value="pro"]').click();
+    await page.locator('#quickvint-toast .seller-submit').click();
 
     await expect
       .poll(() =>
@@ -8810,6 +9041,8 @@ test.describe("wardrobe rewrite tab", () => {
     await installChromeHarness(page);
     await page.addScriptTag({ path: path.join(extensionPath, "lib/shared-ui-copy.js") });
   await page.addScriptTag({ path: billingCatalogPath });
+  await page.addScriptTag({ path: batchCreditsPath });
+  await page.addScriptTag({ path: batchCopyPath });
   await page.addScriptTag({ path: languageDefaultsPath });
     await installTelemetryHarness(page, extensionPath);
     await page.addScriptTag({ path: contentScriptPath });

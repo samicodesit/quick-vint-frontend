@@ -54,17 +54,23 @@ test("keyboard and range selection respect the native photo limit", async () => 
   const flow = await openBatchJourney({ photos: 21 });
   try {
     const page = flow.controller;
-    const trigger = page.locator("#quickvint-phone-btn");
+    const trigger = page.locator("#quickvint-batch-btn");
+    // Keep the first session empty while exercising the source dialog, then
+    // return the full photo set on the second session.
+    const emptyPoll = route => route.request().method() === "GET"
+      ? route.fulfill({ json: { v: 2, status: "open", files: [], count: 0 } })
+      : route.fallback();
+    await flow.context.route("https://autolister.app/api/phone-upload**", emptyPoll);
     await trigger.click();
-    await expect(page.locator("#quickvint-upload-choice-title")).toBeFocused();
+    await expect(page.locator("#quickvint-batch-title")).toBeFocused();
     await page.keyboard.press("Shift+Tab");
-    await expect(page.locator(".quickvint-upload-choice-multiple")).toBeFocused();
+    await expect(page.locator(".batch-choose-folder")).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(page.locator(".quickvint-upload-choice-close")).toBeFocused();
+    await expect(page.locator(".batch-close")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
+    await flow.context.unroute("https://autolister.app/api/phone-upload**", emptyPoll);
     await trigger.press("Enter");
-    await page.locator(".quickvint-upload-choice-multiple").click();
     const buttons = page.locator(".batch-select-photo");
     await expect(buttons).toHaveCount(21);
     await buttons.first().press("Space");

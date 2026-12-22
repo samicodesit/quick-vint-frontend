@@ -58,7 +58,7 @@ async function journey(options = {}) {
 async function checkSuccess(flow, testInfo, name) {
   await expect(flow.controller.locator('[data-testid="title--input"]')).not.toHaveValue("", { timeout: 65000 });
   await expect(flow.controller.locator('[data-testid="media-upload-grid"] img')).toHaveCount(1);
-  await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toHaveCount(0);
+  await expect(flow.controller.locator("#quickvint-signin-btn")).toHaveJSProperty("hidden", true);
   await flow.worker.evaluate(() => AutoListerTelemetry.flush());
   const data = { name, requests: flow.requests.map(r => ({ id: r.id, body: r.body, rawBody: r.rawBody })),
     accepted: flow.accepted, authRequests: flow.authRequests, events: unique(flow.events), photos: 1 };
@@ -96,7 +96,7 @@ test("expired access silently renews and continues the original click after a re
     }, { timeout: 65000, intervals: [500] }).toBe(true);
     expect(flow.requests).toHaveLength(0);
     await expect(flow.controller.locator('[data-testid="media-upload-grid"] img')).toHaveCount(1);
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toHaveCount(0);
+    await expect(flow.controller.locator("#quickvint-signin-btn")).toHaveJSProperty("hidden", true);
     await expect(flow.controller.locator("#quickvint-gen-btn")).toBeDisabled();
     if (process.env.AUTH_QA_DIR) await flow.controller.screenshot({ path: path.join(process.env.AUTH_QA_DIR, `network-wait-${testInfo.repeatEachIndex}.png`) });
     flow.connect();
@@ -136,7 +136,7 @@ test("a real worker termination during credential renewal resumes the original c
     await flow.controller.locator("#quickvint-gen-btn").click();
     await expect.poll(() => flow.authRequests.length).toBeGreaterThan(0);
     await flow.restartWorker();
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toHaveCount(0);
+    await expect(flow.controller.locator("#quickvint-signin-btn")).toHaveJSProperty("hidden", true);
     await expect(flow.controller.locator("#quickvint-gen-btn")).toBeDisabled();
     expect(flow.requests).toHaveLength(0);
     flow.connect();
@@ -175,20 +175,30 @@ test("repeated HTTP 401 stops after one auth replay without signing out the reta
     expect(flow.requests).toHaveLength(2);
     expect(flow.requests[1].rawBody).toBe(flow.requests[0].rawBody);
     expect(flow.requests[1].id).toBe(flow.requests[0].id);
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toHaveCount(0);
+    await expect(flow.controller.locator("#quickvint-signin-btn")).toHaveJSProperty("hidden", true);
     expect(flow.accepted).toHaveLength(0);
     await expect(flow.controller.locator('[data-testid="media-upload-grid"] img')).toHaveCount(1);
   } finally { flow.release(); await flow.close(); }
 });
 
+async function expectGuestSignIn(page) {
+  await expect(page.locator("#quickvint-gen-btn")).toBeVisible();
+  await expect(page.locator("#quickvint-signin-btn")).toHaveJSProperty("hidden", false);
+  await page.getByRole("button", { name: "Help", exact: true }).click();
+  const signIn = page.getByRole("dialog", { name: "Help" }).getByRole("button", { name: "Sign in", exact: true });
+  await expect(signIn).toBeVisible();
+  await expect(signIn).toBeEnabled();
+  await page.keyboard.press("Escape");
+}
+
 for (const code of ["refresh_token_not_found", "session_not_found"]) test(`${code} requires sign-in and retains photos without generating`, async ({}, testInfo) => {
   // Keep automatic renewal pending until the real click has been dispatched.
-  // Otherwise a valid background rejection can hide Generate before the click.
+  // Otherwise a valid background rejection can switch to guest mode before the click.
   const flow = await journey({ expired: true, hold: true });
   try {
     await flow.controller.locator("#quickvint-gen-btn").click();
     flow.rejectSession(code);
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toBeVisible();
+    await expectGuestSignIn(flow.controller);
     fs.writeFileSync(testInfo.outputPath("rejection.json"), JSON.stringify({ code, authRequests: flow.authRequests, photosRetained: true }, null, 2));
     expect(flow.requests).toHaveLength(0);
     await expect(flow.controller.locator('[data-testid="media-upload-grid"] img')).toHaveCount(1);
@@ -204,7 +214,7 @@ test("a temporary auth HTTP 500 cannot sign out the saved session and recovers t
       await flow.worker.evaluate(() => AutoListerTelemetry.flush());
       return unique(flow.events).some(e => e.event === "token_refresh_failed" && e.context.statusCode === 500);
     }).toBe(true);
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toHaveCount(0);
+    await expect(flow.controller.locator("#quickvint-signin-btn")).toHaveJSProperty("hidden", true);
     expect(await flow.worker.evaluate(async () => Boolean((await chrome.storage.local.get("supabaseSession")).supabaseSession?.refresh_token))).toBe(true);
     expect(flow.requests).toHaveLength(0);
     flow.connect();
@@ -239,8 +249,7 @@ test("sign-out during renewal cannot be undone by the old response", async () =>
     await expect.poll(() => flow.worker.evaluate(() => requestedSignOuts)).toBe(1);
     flow.connect();
     expect((await signingOut).ok).toBe(true);
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toBeVisible();
-    await expect(flow.controller.getByRole("button", { name: /Sign in to enable AI Tools/ })).toBeEnabled();
+    await expectGuestSignIn(flow.controller);
     await expect(flow.controller.locator("#quickvint-toast")).toContainText("account changed");
     expect(flow.requests).toHaveLength(0);
     expect(await flow.worker.evaluate(async () => (await chrome.storage.local.get("supabaseSession")).supabaseSession)).toBeUndefined();

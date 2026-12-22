@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Checkout email</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;color:#171a1c;font:600 13px/18px system-ui,sans-serif}
+    label{display:block}
+    input{display:block;margin:5px 0 0;width:100%;height:42px;border-radius:9px;border:1px solid #c9cac4;padding:0 12px;color:#151917;background:#fff;font:400 15px system-ui,sans-serif}
+    input:focus{outline:none;border-color:#087352;box-shadow:inset 0 0 0 1px #087352}
+    input[aria-invalid=true]{border-color:#a4331a}
+  </style>
+</head>
+<body>
+  <label><span>Email for receipts and account recovery</span>
+    <input type="email" placeholder="you@example.com" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="254" required>
+  </label>
+  <script src="checkout-field.js"></script>
+</body>
+</html>

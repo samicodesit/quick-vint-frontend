@@ -43,12 +43,6 @@ html[data-autolister-arch-controls] #settingsView .um-model-entry {
   border-color: #e5e4df;
 }
 
-html[data-autolister-arch-controls] #quickvint-toast .paywall-logo:not([src$="account-paused-paywall.webp"]),
-html[data-autolister-arch-controls] .quickvint-limit-logo,
-html[data-autolister-arch-controls] #quickvint-upgrade-feedback header img {
-  content: var(--autolister-arch-mark);
-}
-
 html[data-autolister-arch-controls] #quickvint-release-update-widget {
   display: none;
 }

@@ -5,6 +5,7 @@
   "main": "content.js",
   "scripts": {
     "test": "npm run test:unit && npm run test:e2e",
+    "test:paywall": "node --test test/billing-catalog.test.js && playwright test tests/e2e/extension.spec.js tests/e2e/popup-billing.spec.js -g \"free-limit seller plans|all seller translations|shared pause copy|fixed catalog|back photo is opt-in|subscription checkout uses the stored|keeps failed-payment customers\"",
     "test:unit": "node --test test/*.test.js",
     "test:e2e": "node scripts/test-browser-gate.js",
     "test:ci": "npm run test:unit && npm run test:e2e && npm run build:prod",

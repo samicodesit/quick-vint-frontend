@@ -31,8 +31,7 @@ for (const freshSetup of [false, true]) test(`delayed completion delivery preser
     if (freshSetup) {
       flow.controller.once("dialog", dialog => dialog.accept());
       await flow.controller.locator(".batch-close").click();
-      await flow.controller.locator("#quickvint-phone-btn").click();
-      await flow.controller.locator(".quickvint-upload-choice-multiple").click();
+      await flow.controller.locator("#quickvint-batch-btn").click();
       await expect(flow.controller.locator("#quickvint-batch-modal")).toHaveClass(/organizing/);
       const work = flow.context.pages().find(page => page !== flow.controller && page.url().includes("/items/new"));
       await work.bringToFront();

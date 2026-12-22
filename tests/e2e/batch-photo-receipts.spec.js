@@ -249,15 +249,18 @@ for (const [label, extras] of Object.entries({
   });
 }
 
-test("Add model photos accepts both native uploads when every preview stays local", async () => {
+for (const includeBack of [true, false]) test(includeBack
+  ? "Add model photos accepts both native uploads when every preview stays local"
+  : "Adding only the front model photo in a batch preserves the seller's typing and caret", async () => {
   const jobId = "11111111-2222-4333-8444-555555555555";
-  const photos = ["primary", "secondary"].map(slot => ({ slot, url: "https://storage.test/" + slot + ".jpg" }));
+  const slots = includeBack ? ["primary", "secondary"] : ["primary"];
+  const photos = slots.map(slot => ({ slot, url: "https://storage.test/" + slot + ".jpg" }));
   const f = await openBatchJourney({
     ...xhr, photos: 4,
     beforeNavigate: async ({ context }) => {
       await releaseLoadedPreviews({ context });
       await context.route("https://autolister.app/api/listing-model-photos**", route =>
-        route.fulfill({ json: { jobId, status: "ready", eligible: true, photos } }));
+        route.fulfill({ json: { jobId, status: "ready", eligible: true, expectedPhotos: photos.length, photos } }));
       for (const { slot, url } of photos) {
         const name = slot === "primary" ? "single" : "multiple";
         await context.route(url, route => route.fulfill({
@@ -274,11 +277,45 @@ test("Add model photos accepts both native uploads when every preview stays loca
     await expect(f.controller.locator(".batch-dismiss")).toBeVisible({ timeout: 15000 });
     const work = f.context.pages().find(p => p !== f.controller && p.url().includes("/items/new"));
     await work.bringToFront();
-    await expect(work.locator(".mp-preview-panel img")).toHaveCount(2);
+    await expect(work.locator(".mp-preview-panel img")).toHaveCount(photos.length);
+    const sources = () => work.locator(".photo-box img").evaluateAll(images => images.map(img => img.src));
+    const originals = await sources();
+    expect(originals).toHaveLength(4);
+    await work.evaluate(editTitle => {
+      const grid = document.querySelector('[data-testid="media-upload-grid"]');
+      const originals = grid.querySelectorAll(".photo-box");
+      window.photoInteractions = [];
+      for (const type of ["dragstart", "pointerdown", "focusin", "keydown"])
+        grid.addEventListener(type, event => {
+          if (event.target.closest(".photo-box")) window.photoInteractions.push(type);
+        }, true);
+      // Exercise Vinted's sortable targets and a seller edit while native
+      // confirmation is pending, before another model upload can start.
+      grid.addEventListener("change", () => {
+        const added = Array.from(grid.querySelectorAll(".photo-box")).at(-1);
+        added.setAttribute("aria-roledescription", "sortable");
+        added.tabIndex = 0;
+        originals[0].before(originals[3]);
+        if (editTitle) {
+          const title = document.querySelector('[data-testid="title--input"]');
+          title.focus();
+          title.value = "Seller title";
+          title.setSelectionRange(2, 6);
+        }
+      }, { once: true });
+    }, !includeBack);
     await work.locator(".mp-preview-actions button:visible").click();
-    await expect(work.locator('.photo-box img[src^="blob:"]')).toHaveCount(6, { timeout: 6000 });
+    await expect(work.locator('.photo-box img[src^="blob:"]')).toHaveCount(4 + photos.length, { timeout: 6000 });
     await expect(work.locator(".mp-preview-panel img")).toHaveCount(0);
-    expect(f.hostPhotoRequests).toHaveLength(6);
+    expect((await sources()).slice(0, 4)).toEqual([originals[3], ...originals.slice(0, 3)]);
+    expect(await work.evaluate(() => window.photoInteractions)).toEqual([]);
+    if (!includeBack) {
+      const title = work.locator('[data-testid="title--input"]');
+      await expect(title).toBeFocused();
+      await expect(title).toHaveValue("Seller title");
+      expect(await title.evaluate(input => [input.selectionStart, input.selectionEnd])).toEqual([2, 6]);
+    }
+    expect(f.hostPhotoRequests).toHaveLength(4 + photos.length);
     expect(f.commits.size).toBe(1);
     expect(f.unexpected).toEqual([]);
   } finally { await f.close(); }

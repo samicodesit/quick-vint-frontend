@@ -253,7 +253,13 @@ for (const state of ["expired", "discard_pending"]) test(`fresh recovery preserv
     await expect.poll(() => flow.cleanup.length).toBe(1);
     expect(flow.requests).toHaveLength(1);
     await expect.poll(async () => (await worker.evaluate(() => chrome.storage.local.get("quickvintBatchRecovery"))).quickvintBatchRecovery).toBeUndefined();
-    await expect(fresh.locator("#quickvint-batch-modal")).toHaveCount(0);
+    if (state === "expired") {
+      await expect(fresh.locator("#quickvint-batch-modal .batch-title")).not.toHaveText("Batch expired");
+      await expect(fresh.locator("#quickvint-batch-modal .batch-close")).toBeVisible();
+      await expect(fresh.locator(".batch-recovery-discard, #quickvint-phone-modal")).toHaveCount(0);
+    } else {
+      await expect(fresh.locator("#quickvint-batch-modal")).toHaveCount(0);
+    }
   } finally { await flow.close(); }
 });
 
@@ -272,15 +278,14 @@ test("failed controller restoration preserves the batch and blocks a conflicting
     const { fresh, worker } = await freshTabAfterClosingBatch(flow);
     const response = await sendFromExtensionContent(flow.context, fresh, { type: "GET_BATCH_RECOVERY" });
     expect(response.ok).toBe(false);
-    await fresh.locator("#quickvint-phone-btn").click();
-    await fresh.locator(".quickvint-upload-choice-multiple").click();
+    await fresh.locator("#quickvint-batch-btn").click();
     await expect(fresh.locator("#quickvint-toast")).toContainText("Could not restore the saved batch");
     await expect(fresh.locator("#quickvint-batch-modal")).toHaveCount(0);
     expect(await worker.evaluate(() => chrome.storage.local.get(["quickvintBatchRecovery", "quickvintBatchGenerationRequest"]))).toEqual(before);
     expect(flow.requests).toHaveLength(1);
     expect(flow.cleanup).toHaveLength(0);
     await worker.evaluate(() => { globalThis.__qaDenyRestore = false; });
-    await fresh.locator(".quickvint-upload-choice-multiple").click();
+    await fresh.locator("#quickvint-batch-btn").click();
     await expect(fresh.locator(".batch-recovery-resume")).toBeVisible();
   } finally { await flow.close(); }
 });

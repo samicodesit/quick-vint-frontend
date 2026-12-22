@@ -1,3 +1,4 @@
+const { closeInstallTab } = require("./isolated-install");
 const { chromium, expect, test } = require("@playwright/test");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -7,11 +8,11 @@ const https = require("node:https");
 
 async function launchJourneyBrowser(profile, extensionPath, options) {
   const args = [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`,
-    `--host-resolver-rules=MAP www.vinted.com 127.0.0.1:${options.hostPort}, MAP storage.test 127.0.0.1:${options.hostPort}, MAP images1.vinted.net 127.0.0.1:${options.hostPort}, MAP * ~NOTFOUND, EXCLUDE localhost`,
+    `--host-resolver-rules=MAP www.vinted.* 127.0.0.1:${options.hostPort}, MAP storage.test 127.0.0.1:${options.hostPort}, MAP images1.vinted.net 127.0.0.1:${options.hostPort}, MAP * ~NOTFOUND, EXCLUDE localhost`,
     "--ignore-certificate-errors", "--no-proxy-server"];
   if (!options.realVisibility) {
     const context = await chromium.launchPersistentContext(profile, {
-      channel: "chromium", headless: options.headless !== false, offline: true, args,
+      channel: "chromium", headless: options.headless !== false, offline: true, args, hasTouch: options.hasTouch,
     });
     return { context, close: () => context.close() };
   }
@@ -55,6 +56,14 @@ async function launchNativeFocusBrowser(profile, args) {
     const deadline = Date.now() + 19_000;
     await expect.poll(() => fs.existsSync(portFile), { timeout: 12_000 }).toBe(true);
     const [port, endpoint] = fs.readFileSync(portFile, "utf8").trim().split("\n");
+    // The debugging port opens before onInstalled creates the local-market tab.
+    // Attaching mid-navigation can strand CDP waiting for its initial frame.
+    // Wait for the loopback document to commit before Playwright attaches.
+    await expect.poll(async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
+      const targets = await response.json();
+      return targets.some(target => target.type === "page" && target.title === "Fixture initializing");
+    }, { intervals: [50, 100, 200], timeout: Math.max(1, deadline - Date.now()) }).toBe(true);
     browser = await chromium.connectOverCDP(`ws://127.0.0.1:${port}${endpoint}`, {
       noDefaults: true, timeout: Math.max(1, deadline - Date.now()),
     });
@@ -125,11 +134,26 @@ async function openBatchJourney(options = {}) {
   async function closeHostServer() { hostServer.closeAllConnections(); await new Promise(resolve => hostServer.close(resolve)); }
   let browser;
   try {
-  browser = await launchJourneyBrowser(profile, extensionPath, { ...options, hostPort: hostServer.address().port });
+  let unpacked = extensionPath;
+  if (options.sandboxCheckout) {
+    // The distributed manifest pins the store ID even when loaded unpacked.
+    // Give only this disposable profile a separate ID, leaving the code intact.
+    unpacked = path.join(profile, "sandbox-extension");
+    fs.mkdirSync(unpacked);
+    const manifest = JSON.parse(fs.readFileSync(path.join(extensionPath, "manifest.json"), "utf8"));
+    delete manifest.key;
+    fs.writeFileSync(path.join(unpacked, "manifest.json"), JSON.stringify(manifest));
+    for (const name of fs.readdirSync(extensionPath)) {
+      if (["_locales", "icons", "images", "lib"].includes(name) || /\.(js|html)$/.test(name))
+        fs.cpSync(path.join(extensionPath, name), path.join(unpacked, name), { recursive: true });
+    }
+  }
+  browser = await launchJourneyBrowser(profile, unpacked, { ...options, hostPort: hostServer.address().port });
   const { context } = browser;
   const isExtensionWorker = worker => worker.url().startsWith("chrome-extension://") && worker.url().endsWith("/background.js");
   let worker = context.serviceWorkers().find(isExtensionWorker) || await context.waitForEvent("serviceworker", isExtensionWorker);
   await expect.poll(() => worker.evaluate(() => Boolean(globalThis.chrome?.storage?.local))).toBe(true);
+  await closeInstallTab(worker);
   const fixtureExpiry = Math.floor(Date.now() / 1000) + 3600;
   const fixtureUser = { id: "test-user", email: "seller@example.invalid" };
   const fixtureSession = options.session || {
@@ -277,7 +301,6 @@ async function openBatchJourney(options = {}) {
   });
   await context.route("https://autolister.app/**", async route => {
     const url = new URL(route.request().url());
-    if (url.pathname.startsWith("/welcome")) return route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Isolated onboarding</title>" });
     if (url.pathname === "/api/events/track") {
       const body = route.request().postDataJSON(); events.push(...(body.events || [body]));
       eventRequests.push({ accountToken: route.request().headers().authorization, events: body.events || [body] });
@@ -346,8 +369,7 @@ async function openBatchJourney(options = {}) {
       return response;
     },
     async start() {
-      await controller.locator("#quickvint-phone-btn").click();
-      await controller.locator(".quickvint-upload-choice-multiple").click();
+      await controller.locator("#quickvint-batch-btn").click();
       const modal = controller.locator("#quickvint-batch-modal");
       await expect(modal.locator(".batch-photo")).toHaveCount(files.length);
       for (const count of options.groupSizes || [files.length]) {

@@ -92,8 +92,7 @@ for (const mode of ["single", "multiple"]) {
         const files = url.searchParams.has("readyUrlsFromOrder") ? j.files : j.files.map(({ url, ...file }) => file);
         return route.fulfill({ json: { files, count: 2, expectedCount: 2, complete: false } });
       });
-      await j.controller.locator("#quickvint-phone-btn").click();
-      await j.controller.locator(`.quickvint-upload-choice-${mode}`).click();
+      await j.controller.locator(mode === "single" ? "#quickvint-phone-btn" : "#quickvint-batch-btn").click();
       const photos = mode === "single" ? ".photo-box" : ".batch-gallery .batch-photo";
       await expect(j.controller.locator(photos)).toHaveCount(2);
       expect(calls.some(params => params.get("readyUrlsFromOrder") === "0")).toBe(true);
@@ -129,7 +128,7 @@ test("signed-out marketplace photo selections remain local to the extension", as
   try {
     const storage = await installStorage(j);
     await j.worker.evaluate(() => chrome.storage.local.remove("supabaseSession"));
-    await expect(j.controller.locator("#quickvint-gen-btn")).toBeHidden();
+    await expect(j.controller.locator("#quickvint-gen-btn")).toContainText("Free draft");
     await j.controller.setInputFiles(picker, photo(0));
     await j.controller.waitForTimeout(300);
     expect(storage.writes).toEqual([]);
@@ -149,7 +148,6 @@ test("a QR poll completing after navigation never injects into a different listi
       return route.fulfill({ json: { files: j.files, count: 2, expectedCount: 2, complete: true } });
     });
     await j.controller.locator("#quickvint-phone-btn").click();
-    await j.controller.locator(".quickvint-upload-choice-single").click();
     await expect.poll(() => sawPoll).toBe(true);
     await j.controller.evaluate(() => {
       history.pushState({}, "", "/items/10001/edit");
@@ -186,8 +184,7 @@ for (const mode of ["single", "multiple"]) {
         return route.fulfill({ json: { expectedCount: 2, count: 2, files: rows, complete: false } });
       });
       const photos = j.controller.locator(mode === "single" ? ".photo-box" : ".batch-gallery .batch-photo");
-      await j.controller.locator("#quickvint-phone-btn").click();
-      await j.controller.locator(`.quickvint-upload-choice-${mode}`).click();
+      await j.controller.locator(mode === "single" ? "#quickvint-phone-btn" : "#quickvint-batch-btn").click();
       await expect.poll(() => gapSeen).toBe(true);
       await expect(photos).toHaveCount(0);
       expect(signedReads).toBe(0);

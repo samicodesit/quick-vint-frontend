@@ -3,8 +3,7 @@ const { openBatchJourney } = require("./batch-journey");
 
 async function prepare(page, count = 2) {
   await page.bringToFront();
-  await page.locator("#quickvint-phone-btn").click();
-  await page.locator(".quickvint-upload-choice-multiple").click();
+  await page.locator("#quickvint-batch-btn").click();
   await expect(page.locator(".batch-photo")).toHaveCount(count);
   for (const photo of await page.locator(".batch-gallery .batch-photo").all()) await photo.click();
   await page.locator(".batch-mark-group").click();
@@ -102,8 +101,8 @@ for (const deliver of [true, false]) test(`a later batch preserves earlier ${del
           refreshInFlight: Boolean(tokenRefreshPromise), activeJobStatus: activeTabJob?.status };
       }).catch(error => ({ workerReadError: error.message }));
       diagnostic.controller = await flow.controller.evaluate(() => ({ visibility: document.visibilityState,
-        button: document.querySelector("#quickvint-phone-btn")?.textContent,
-        choices: document.querySelectorAll(".quickvint-upload-choice-multiple").length })).catch(() => null);
+        button: document.querySelector("#quickvint-batch-btn")?.textContent,
+        disabled: document.querySelector("#quickvint-batch-btn")?.disabled })).catch(() => null);
       diagnostic.unexpected = flow.unexpected;
       await test.info().attach("batch-routing-state", { body: JSON.stringify(diagnostic), contentType: "application/json" });
     }

@@ -49,8 +49,7 @@ test(switchAccount ? "an account switch during error capture cannot claim the pr
       await cdp.detach();
       expect(installed).toBe(true);
     }
-    await flow.controller.locator("#quickvint-phone-btn").click();
-    await flow.controller.locator(".quickvint-upload-choice-multiple").click();
+    await flow.controller.locator("#quickvint-batch-btn").click();
     await flow.controller.setInputFiles(".batch-computer-files-input", {
       name: "fixture.png", mimeType: "image/png",
       buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=", "base64"),

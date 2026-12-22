@@ -1,3 +1,4 @@
+const { closeInstallTab, localOnlyArgs } = require("./isolated-install");
 const { test, expect, chromium } = require("@playwright/test");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -31,7 +32,7 @@ test("offline auth floods preserve distinct failures and reports through a real 
   async function launch() {
     context = await chromium.launchPersistentContext(profile, {
       channel: "chromium", headless: true, offline: true,
-      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+      args: [...localOnlyArgs, `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
     const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
     await worker.evaluate(endpoint => {
@@ -47,6 +48,7 @@ test("offline auth floods preserve distinct failures and reports through a real 
   }
   try {
     let worker = await launch();
+    await closeInstallTab(worker);
     const id = new URL(worker.url()).host;
     const page = await context.newPage();
     await page.goto(`chrome-extension://${id}/popup.html`);
@@ -117,12 +119,13 @@ test("a real MV3 queue survives browser shutdown and resumes without another acc
     // Offline for the entire test. No live endpoint can receive fixture events.
     context = await chromium.launchPersistentContext(profile, {
       channel: "chromium", headless: true, offline: true,
-      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+      args: [...localOnlyArgs, `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
     return context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
   }
   try {
     let worker = await launch();
+    await closeInstallTab(worker);
     await worker.evaluate(async () => {
       await chrome.storage.local.set({ supabaseSession: { user: { id: "account-a" }, access_token: "token-a" } });
       await AutoListerBackgroundTelemetry.accept(AutoListerTelemetry.prepare("fields_apply_failed", { message: "Synthetic offline failure" }).event, "account-a", true, true);

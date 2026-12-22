@@ -217,6 +217,8 @@ async function installPopupHarness(page, options = {}) {
     { storageSeed: initialStorage, validSessionFixture: validSessionResponse },
   );
 
+  await page.addStyleTag({ path: path.join(extensionPath, "lib/appearance.css") });
+  await page.addScriptTag({ path: path.join(extensionPath, "lib/appearance.js") });
   await page.addScriptTag({ path: path.join(extensionPath, "lib/shared-ui-copy.js") });
   await page.addScriptTag({ path: billingCatalogPath });
   await page.addScriptTag({ path: languageDefaultsPath });
@@ -409,23 +411,29 @@ test.describe("popup billing portal", () => {
     await installPopupHarness(page, {
       initialStorage: {
         supabaseSession: createSession(),
-        userProfile: createPaidProfile(),
+        userProfile: { ...createPaidProfile(), subscription_tier: "pro", seller_interval: "annual" },
         userUsageCount: {
           daily: 12,
-          monthly: 15,
-          tier: "starter",
-          limits: { daily: null, monthly: 75 },
+          monthly: 275,
+          tier: "pro",
+          limits: { daily: null, monthly: 275 },
           packCredits: 0,
         },
       },
     });
 
-    await expect(page.locator("#dailyCallsUsed")).toHaveText("Unlimited");
+    await expect(page.locator("#creditPackBtn")).toBeVisible();
+    await expect(page.locator("#paidUpgradeBtn")).toBeHidden();
+    if (process.env.PAYWALL_QA_OUTPUT) {
+      await page.setViewportSize({ width: 390, height: 660 });
+      await page.screenshot({path: path.join(process.env.PAYWALL_QA_OUTPUT, "pro-top-up.png"), animations: "disabled"});
+    }
+    await expect(page.locator("#dailyMeterLabel")).toHaveText("Extra credits");await expect(page.locator("#dailyCallsUsed")).toHaveText("0 available");
     await expect(page.locator("#dailyProgressBar").locator("..")).toBeHidden();
-    await expect(page.locator("#monthlyCallsUsed")).toHaveText("15 / 75");
+    await expect(page.locator("#monthlyCallsUsed")).toHaveText("275 / 275");
     await expect(page.locator("#monthlyProgressBar")).toHaveAttribute(
       "style",
-      /width: 20%/,
+      /width: 100%/,
     );
   });
 
@@ -593,7 +601,7 @@ test.describe("popup billing portal", () => {
       .toBe(1);
     expect(checkoutRequests[0]).toEqual({
       email: "seller@example.com",
-      tier: "starter",
+      tier: "starter",catalog:"seller_v2",interval:"monthly",
       source: "extension_popup",
     });
 

@@ -1,3 +1,4 @@
+const { closeInstallTab, localOnlyArgs } = require("./isolated-install");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -44,6 +45,7 @@ async function loadExtension() {
     channel: "chromium",
     headless: process.env.E2E_HEADED !== "1",
     args: [
+      ...localOnlyArgs,
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
     ],
@@ -59,6 +61,7 @@ async function loadExtension() {
     authContextCleanups.delete(cleanup);
   };
   authContextCleanups.add(cleanup);
+  await closeInstallTab(serviceWorker);
   return { context, serviceWorker, cleanup };
 }
 

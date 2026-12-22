@@ -2,8 +2,7 @@ const { test, expect } = require("@playwright/test");
 const { openBatchJourney } = require("./batch-journey");
 
 async function groupTwoItems(flow) {
-  await flow.controller.locator("#quickvint-phone-btn").click();
-  await flow.controller.locator(".quickvint-upload-choice-multiple").click();
+  await flow.controller.locator("#quickvint-batch-btn").click();
   const modal = flow.controller.locator("#quickvint-batch-modal");
   await expect(modal.locator(".batch-photo")).toHaveCount(4);
   await modal.locator(".batch-gallery .batch-photo:visible").nth(0).click();

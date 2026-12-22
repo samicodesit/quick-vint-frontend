@@ -1,17 +1,26 @@
 const { test, expect } = require("@playwright/test");
 const { openBatchJourney } = require("./batch-journey");
 
-test("opening and closing the upload chooser preserves its icons without an obsolete New badge", async () => {
+test("opening and closing the phone QR preserves both upload icons without a New badge", async () => {
   const flow = await openBatchJourney();
   try {
+    await flow.context.route("https://autolister.app/api/phone-upload**", route =>
+      route.request().method() === "GET"
+        ? route.fulfill({ json: { v: 2, status: "open", files: [], count: 0 } })
+        : route.fallback());
     const button = flow.controller.locator("#quickvint-phone-btn");
-    await expect(button.locator("svg")).toHaveCount(2);
+    const batch = flow.controller.locator("#quickvint-batch-btn");
+    const qr = flow.controller.locator("#quickvint-phone-modal #qr-code");
+    for (const action of [button, batch]) await expect(action.locator("svg")).toBeVisible();
     await button.click();
-    await flow.controller.getByRole("button", { name: "Close upload choices", exact: true }).click();
-    await expect(button.locator("svg")).toHaveCount(2);
+    await expect(qr).toBeVisible();
+    await flow.controller.locator("#quickvint-phone-modal .close-x").click();
+    await expect(button).toBeFocused();
+    for (const action of [button, batch]) await expect(action.locator("svg")).toBeVisible();
     await expect(button.locator(".quickvint-phone-new-badge")).toHaveCount(0);
     await button.click();
-    await expect(flow.controller.locator(".quickvint-upload-choice-card")).toBeVisible();
+    await expect(qr).toBeVisible();
+    await expect(flow.controller.locator("#quickvint-batch-modal, #quickvint-upload-choice-modal")).toHaveCount(0);
   } finally { await flow.close(); }
 });
 

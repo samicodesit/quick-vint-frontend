@@ -110,19 +110,27 @@ With live testing approved, set `AUTOLISTER_LIVE_SELLER_BATCH` to `nl` or
 `01.jpg`, `02.jpg`, `03.jpg`, `04.webp`, `05.jpg`, `06.jpg`, `07.jpg`
 and `08.webp`. Use the normal launcher with the dedicated account signed
 in and its model enabled. Each group uses four photos. The runner spends
-two listing credits, adds both model photos through the existing controls,
-and checks the original order, distinct native uploads and HTTP responses.
+two listing credits by default and adds one front photo per eligible item.
+It checks that originals stay first in their existing order, then checks
+distinct native uploads and HTTP responses.
 It does not save or publish. Use the local batch-photo-receipts tests for
 failure cases, permanent local previews and overlapping model work.
 
-For three real credits, also set `AUTOLISTER_THREE_EDITS=1`. Supply approved
+Only with approval for the additional credits, set `AUTOLISTER_SELLER_BATCH_BACK=1`
+to check both views. Supply a clear front and back for every item. The runner
+checks that Back starts off and verifies the estimate before Generate. Budget
+up to four credits for two items or six for three. Keep the same setting for
+Resume. A skipped Back returns its extra credit and leaves the two-view QA
+check incomplete.
+
+For three real credits with Back off, also set `AUTOLISTER_THREE_EDITS=1`. Supply approved
 QA JPEGs numbered 01 through 09 and 13 through 15. Use 01 to 04 for the
 control, 05 to 08 for the corrected group, 09 for a deliberately misplaced
 photo to discard and 13 to 15 for the last item. The runner ungroups and
 corrects the second item, clears and reselects the third, and checks for
 zero native photo uploads before Generate. Review the printed descriptions
 and the three final grid screenshots in the fixture directory for item
-identity, front and back views, and exclusion of the discarded photo.
+identity, the requested views and exclusion of the discarded photo.
 
 ### Three items from the phone uploader
 
@@ -133,11 +141,11 @@ order. Use the same seller launcher with a signed-in market (`nl`, `pl`, or
 Chrome session with Pixel 7 emulation. This exercises the live mobile page
 and transfer. It does not check a physical device or its camera.
 
-The test spends three generation credits. It requires three sets of 17
-distinct accepted photo IDs, text, two model previews per item, and 19
-accepted photos per final grid with the originals still in order.
-Inspect the three QA grids for the correct item and distinct front and
-back views. Check production batch completion and pause counts separately.
+With Back off the test spends three credits. It requires three sets of 17
+distinct accepted photo IDs, text, one model preview per item and 18
+accepted photos per final grid. With Back selected, expect two previews
+and 19 photos per grid. Inspect each grid for the correct item and views
+with the 17 originals still in order. Check production batch completion and pause counts separately.
 Review the upload start times per item. Expect five groups of three and
 a final pair, with about a second or longer between selections. The
 reported spans measure first to last request start on Vinted.

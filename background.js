@@ -1,5 +1,5 @@
 // --- IMPORTS & INITIALIZATION ---
-importScripts("lib/draft-cache.js", "lib/appearance-toolbar.js", "lib/supabase.js", "lib/telemetry-registry.js", "lib/telemetry-core.js", "lib/telemetry-client.js", "lib/telemetry-background.js", "lib/telemetry-flow.js", "lib/auth-session-observer.js");
+importScripts("lib/batch-credits.js", "lib/draft-cache.js", "lib/batch-preview-store.js", "lib/guest-checkout.js", "lib/supabase.js", "lib/telemetry-registry.js", "lib/telemetry-core.js", "lib/telemetry-client.js", "lib/telemetry-background.js", "lib/telemetry-flow.js", "lib/auth-session-observer.js");
 
 // Observation only: one bounded pending failure, independent of auth decisions.
 const AUTH_SESSION_OBSERVATION_KEY = "autolisterAuthSessionObservation";
@@ -59,6 +59,7 @@ const ANALYTICS_CLIENT_ID_KEY = "analyticsClientId";
 const ACCOUNT_EMAIL_STORAGE_KEY = "accountEmail";
 const USER_USAGE_SNAPSHOT_STORAGE_KEY = "quickvintUserUsageSnapshot";
 const BATCH_RECOVERY_STORAGE_KEY = "quickvintBatchRecovery";
+const BATCH_CHECKOUT_KEY = "quickvintBatchCheckout";
 const BATCH_GENERATION_REQUEST_KEY = "quickvintBatchGenerationRequest";
 const BATCH_REVIEW_STORAGE_KEY = "quickvintBatchReviews";
 const BATCH_RECOVERY_TTL_MS = 6 * 60 * 60 * 1000;
@@ -116,13 +117,62 @@ async function setAutolisterUninstallUrl() {
   });
 }
 
-// --- FIRST RUN: open welcome/onboarding page on install ---
+// Use the same markets for first run and the listing content script.
+function vintedMatches() {
+  return chrome.runtime.getManifest().content_scripts.find(script => script.js.includes("content.js")).matches;
+}
+
+function vintedPage(url) {
+  let page;
+  try { page = new URL(url); } catch { return null; }
+  if (page.protocol !== "https:" || page.port || page.username || page.password) return null;
+  const pattern = "*://*." + page.hostname.replace(/^www\./, "") + "/*";
+  return vintedMatches().includes(pattern) ? page : null;
+}
+
+function localVintedHost() {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  const europeanMarkets = {
+    Vienna: "at", Brussels: "be", Prague: "cz", Berlin: "de", Busingen: "de",
+    Copenhagen: "dk", Madrid: "es", Helsinki: "fi", Paris: "fr", Athens: "gr",
+    Zagreb: "hr", Budapest: "hu", Dublin: "ie", Rome: "it", Vilnius: "lt",
+    Luxembourg: "lu", Amsterdam: "nl", Lisbon: "pt", Bucharest: "ro", Warsaw: "pl",
+    Stockholm: "se", Bratislava: "sk", London: "co.uk",
+  };
+  let market;
+  if (zone.startsWith("Europe/")) market = europeanMarkets[zone.slice(7)];
+  else if (zone.startsWith("Australia/")) market = "com.au";
+  else if (/^America\/(New_York|Detroit|Chicago|Denver|Boise|Phoenix|Los_Angeles|Anchorage|Adak|Juneau|Sitka|Nome|Yakutat|Metlakatla|Indiana\/.+|Kentucky\/.+|North_Dakota\/.+)$/.test(zone) || zone === "Pacific/Honolulu") market = "com";
+  else if (zone === "Atlantic/Canary" || zone === "Africa/Ceuta") market = "es";
+  else if (zone === "Atlantic/Azores" || zone === "Atlantic/Madeira") market = "pt";
+  if (!market) {
+    try {
+      const locale = new Intl.Locale(navigator.language || "en");
+      const region = locale.region || (locale.language === "pt" ? "PT" : locale.maximize().region);
+      market = region === "GB" ? "co.uk" : region === "AU" ? "com.au" : region?.toLowerCase();
+    } catch { market = "com"; }
+  }
+  return vintedPage("https://www.vinted." + market)?.hostname || "www.vinted.com";
+}
+
+async function openFirstListing() {
+  let host;
+  try {
+    const tabs = await chrome.tabs.query({ url: vintedMatches(), windowType: "normal" });
+    for (const tab of tabs) {
+      const page = vintedPage(tab.url);
+      if (!page) continue;
+      host = page.hostname;
+      if (tab.active) break;
+    }
+  } catch { /* Tab access can be restricted by the browser. */ }
+  // Never navigate an existing tab, which might already contain a draft.
+  return chrome.tabs.create({ url: "https://" + (host || localVintedHost()) + "/items/new" });
+}
+
 chrome.runtime.onInstalled.addListener((details) => {
   setAutolisterUninstallUrl().catch(() => {});
-
-  if (details.reason === "install") {
-    chrome.tabs.create({ url: "https://autolister.app/welcome" });
-  }
+  if (details.reason === "install") return openFirstListing().catch(() => {});
 });
 
 setAutolisterUninstallUrl().catch(() => {});
@@ -135,7 +185,7 @@ const API_BASE = "https://autolister.app";
 function getTelemetryEndpoint() { return `${API_BASE}/api/events/track`; }
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000; // 5 minutes
 const MIN_REFRESH_DELAY_MS = 60 * 1000; // 1 minute
-const FREE_LIFETIME_LIMIT = 5;
+const FREE_LIFETIME_LIMIT = 1;
 const CHECKOUT_TIERS = new Set(["starter", "pro", "business"]);
 const PAID_BILLING_STATUSES = new Set([
   "active",
@@ -204,6 +254,187 @@ let tokenRefreshTimeout = null;
 let requestedSignOuts = 0;
 let activeTabJob = null;
 
+// Guest drafts are never cached. The worker admits one tab at a time and
+// retains just the receipt and its handoff state across worker restarts.
+let firstDraftRequest;
+let firstDraftClaim;
+const firstDraftUrl = API_BASE + "/api/first-draft";
+const validReceipt = value => typeof value === "string" &&
+  /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+
+function firstDraftSender(sender) {
+  if (sender?.id !== chrome.runtime.id || sender.frameId !== 0 ||
+      !Number.isInteger(sender.tab?.id) || sender.tab.id < 0) return false;
+  const page = vintedPage(sender.url);
+  const tab = vintedPage(sender.tab.url);
+  return !!page && !!tab && page.origin === tab.origin && (!sender.origin || sender.origin === page.origin) &&
+    /^\/items\/new\/?$/.test(page.pathname) && /^\/items\/new\/?$/.test(tab.pathname);
+}
+
+function firstDraftPhoto(value) {
+  return typeof value === "string" && value.length >= 16 && value.length <= 3200000 &&
+    value.length % 4 === 0 && value.startsWith("/9j/") &&
+    /^[a-zA-Z0-9+/]+={0,2}$/.test(value) && atob(value.slice(-8)).endsWith("\xff\xd9");
+}
+
+async function batchPreviewRequest(message, sender) {
+  if (!firstDraftSender(sender)) return { ok: false, error: "invalid_sender" };
+  if (message.type !== "BATCH_PREVIEW_CLEAR") {
+    const saved = (await chrome.storage.local.get(BATCH_RECOVERY_STORAGE_KEY))[BATCH_RECOVERY_STORAGE_KEY];
+    if (activeTabJob || (saved?.status === "running" && saved.expiresAt > Date.now()))
+      return { ok: false, error: "batch_running" };
+  }
+  return batchPreviewStore.handle(message, sender.tab.id, new URL(sender.url).origin);
+}
+
+function firstDraftPreferences(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const preferences = {};
+  for (const key of ["titleLanguage", "descriptionLength"]) {
+    if (typeof input[key] === "string") preferences[key] = input[key];
+  }
+  for (const key of ["useEmojis", "useHashtags", "useBulletPoints", "includeFront"]) {
+    if (typeof input[key] === "boolean") preferences[key] = input[key];
+  }
+  return preferences;
+}
+
+let openingGuestBatch = false;
+async function openGuestBatchFirstTab(message, sender) {
+  const failed = error => ({ ok: false, used: false, error });
+  if (!firstDraftSender(sender) || message.ownerId !== null || !validReceipt(message.revision))
+    return failed("invalid_request");
+  if (openingGuestBatch || firstDraftRequest) return failed("batch_running");
+  openingGuestBatch = true;
+  try {
+    const request = { type: "BATCH_PREVIEW_LOAD", revision: message.revision, ownerId: null };
+    const eligible = async () => {
+      const { firstDraftReceipt, supabaseSession } = await chrome.storage.local.get(["firstDraftReceipt", "supabaseSession"]);
+      return !firstDraftReceipt && !supabaseSession?.access_token && !firstDraftRequest;
+    };
+    if (!await eligible()) return failed("guest_unavailable");
+    const preview = await batchPreviewRequest(request, sender);
+    if (!preview.ok || !preview.groups?.length) return failed(preview.error || "preview_changed");
+    const tab = await createBatchWorkTab({ sourceTabId: sender.tab.id });
+    await waitForBatchTabReady(tab.id);
+    // Both tabs can navigate, sign in, or change the grouping while the
+    // marketplace loads. Revalidate before handing off any photo bytes.
+    const [source, target] = await Promise.all([getTabIfPresent(sender.tab.id), getTabIfPresent(tab.id)]);
+    if (!source || !target || !firstDraftSender({ ...sender, tab: source }) ||
+        !firstDraftSender({ ...sender, tab: target })) return failed("listing_changed");
+    const latest = await batchPreviewRequest(request, sender);
+    if (!latest.ok || !latest.groups?.length) return failed(latest.error || "preview_changed");
+    if (!await eligible()) return failed("guest_unavailable");
+    if (!(await sendTabMessage(tab.id, { type: "BATCH_EMPTY_TAB" }))?.ok) return failed("listing_changed");
+    // A disconnected reply can still mean the free listing was used.
+    // Never dispatch a second generation automatically.
+    const result = await sendTabMessage(tab.id, { type: "GUEST_BATCH_FIRST_ITEM", group: latest.groups[0] });
+    if (typeof result?.ok !== "boolean") return failed("result_unknown");
+    return { ok: result.ok, used: result.used === true, ...(result.error ? { error: result.error } : {}) };
+  } catch {
+    return failed("result_unknown");
+  } finally {
+    openingGuestBatch = false;
+  }
+}
+
+async function createFirstDraft({ photos, language, preferences }, sender) {
+  const failed = { ok: false, status: 503 };
+  const limited = { ok: false, status: 429 };
+  const used = { ...limited, used: true };
+  const signedIn = { ok: false, status: 401 };
+  if (!firstDraftSender(sender) || !SUPPORTED_LANGUAGE_CODES.has(language) ||
+      !Array.isArray(photos) || !photos.length || photos.length > 10 ||
+      !photos.every(firstDraftPhoto) || photos.reduce((sum, photo) => sum + photo.length, 0) > 3200000)
+    return failed;
+  if (firstDraftRequest) return limited;
+  const request = firstDraftRequest = { interrupted: false };
+  // While the streamed response is open, recheck the account before the
+  // worker goes idle. Never keep a timer alive after the request finishes.
+  const checkSession = setInterval(async () => {
+    try {
+      if ((await getStoredSession())?.access_token) request.interrupted = true;
+    } catch { request.interrupted = true; }
+  }, 20000);
+  try {
+    const { supabaseSession, firstDraftReceipt } = await chrome.storage.local.get(["supabaseSession", "firstDraftReceipt"]);
+    if (supabaseSession?.access_token) return signedIn;
+    if (firstDraftReceipt) return used;
+    const response = await fetch(firstDraftUrl, {
+      method: "POST", cache: "no-store", credentials: "omit", redirect: "error",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photos, language, preferences: firstDraftPreferences(preferences) }),
+      signal: AbortSignal.timeout(120000),
+    });
+    if (response.status === 429) {
+      const reason = await response.json().catch(() => null);
+      return reason?.used === true ? used : limited;
+    }
+    if (!response.ok) return failed;
+    const { title, description, receipt, front } = await response.json();
+    if (!validReceipt(receipt) || typeof title !== "string" || !title.trim() || title.length > 200 ||
+        typeof description !== "string" || !description.trim() || description.length > 2400) return failed;
+    // Do not hand a late guest result to an account selected in another tab.
+    const changed = (await getStoredSession())?.access_token || request.interrupted;
+    await chrome.storage.local.set({ firstDraftReceipt: changed ? { settled: true } : { receipt } });
+    if (changed) return signedIn;
+    return { ok: true, title, description, ...(firstDraftPhoto(front) && front.length <= 2700000 ? { front } : {}) };
+  } finally {
+    clearInterval(checkSession);
+    firstDraftRequest = null;
+  }
+}
+
+async function settleFirstDraft(session) {
+  const owner = session?.user?.id;
+  if (!owner || !session.access_token) return true;
+  if (firstDraftRequest) firstDraftRequest.interrupted = true;
+  if (firstDraftClaim) {
+    if (firstDraftClaim.owner === owner) return firstDraftClaim.promise;
+    await firstDraftClaim.promise;
+    return settleFirstDraft(session);
+  }
+  const promise = claimFirstDraft(owner).catch(() => false).finally(() => { firstDraftClaim = null; });
+  firstDraftClaim = { owner, promise };
+  return promise;
+}
+
+async function claimFirstDraft(owner) {
+  const { firstDraftReceipt: record, supabaseSession } = await chrome.storage.local.get(["firstDraftReceipt", "supabaseSession"]);
+  if (!record || record.settled || (record.owner && record.owner !== owner)) return true;
+  if (!validReceipt(record.receipt)) return false;
+  const { receipt } = record;
+  // Bind before the network call. Retry only for the account that first signed in.
+  if (!record.owner) await chrome.storage.local.set({ firstDraftReceipt: { receipt, owner } });
+  if (supabaseSession?.user?.id !== owner) return false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const current = await ensureValidToken({}, {
+      expectedUserId: owner, allowUsable: true, forceRefresh: attempt === 1,
+    });
+    if (!current?.access_token || current.user?.id !== owner) return false;
+    const response = await fetch(firstDraftUrl, {
+      method: "POST", cache: "no-store", credentials: "omit", redirect: "error",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + current.access_token },
+      body: JSON.stringify({ receipt }), signal: AbortSignal.timeout(8000),
+    });
+    if (response.status === 401) continue;
+    if (!response.ok || typeof (await response.json()).claimed !== "boolean") return false;
+    // "false" indicates an expired or previously claimed receipt. Both are terminal.
+    await chrome.storage.local.set({ firstDraftReceipt: { settled: true } });
+    return true;
+  }
+  return false;
+}
+
+// Include callback.html's direct session write, even if its acknowledgement
+// message is interrupted or another account signs in before profile loading.
+chrome.storage.onChanged?.addListener((changes, area) => {
+  const change = changes.supabaseSession;
+  if (area !== "local" || !change || change.newValue?.user?.id === change.oldValue?.user?.id) return;
+  void chrome.storage.session?.remove(BATCH_CHECKOUT_KEY);
+  if (change.newValue?.access_token) void settleFirstDraft(change.newValue);
+});
+
 // Website source data travels separately from auth. Never change the OAuth
 // redirect or wait for analytics before completing sign-in.
 const FIRST_TOUCH_KEY = "autolister.first_touch.v1";
@@ -243,7 +474,8 @@ function isAttributionBridgeSender(sender) {
   } catch { return false; }
 }
 
-async function captureWebsiteAttribution(raw) {
+async function captureWebsiteAttribution(raw, sender) {
+  if (!isAttributionBridgeSender(sender)) return { ok: false, error: "invalid_sender" };
   const attribution = sanitizeFirstTouch(raw);
   if (!attribution) return { ok: false, error: "invalid_attribution" };
   await withAttributionStorage(async () => {
@@ -323,9 +555,14 @@ async function getStoredSession() {
  * Stores the Supabase session in local storage and schedules the next token refresh.
  * @param {object|null} session - The Supabase session object.
  */
-async function setStoredSession(session) {
+async function setStoredSession(session, { activateGuest = false } = {}) {
   const values = { supabaseSession: session };
-  const email = normalizeEmail(session?.user?.email);
+  if (activateGuest && session?.user?.is_anonymous) {
+    values[ACCOUNT_EMAIL_STORAGE_KEY] = null;
+    values.userProfile = null;
+    values[USER_USAGE_SNAPSHOT_STORAGE_KEY] = null;
+  }
+  const email = session?.user?.is_anonymous ? null : normalizeEmail(session?.user?.email);
   if (email) values[ACCOUNT_EMAIL_STORAGE_KEY] = email;
   await chrome.storage.local.set(values);
   if (session?.expires_at) {
@@ -665,6 +902,7 @@ function getUsageLimits(profile) {
     isCustomPlan: tier !== "free" && hasActiveCustomLimits,
     limits: {
       ...baseLimits,
+      ...(profile?.seller_interval && ["pro","starter"].includes(tier) ? {daily:null,monthly:tier==="starter"?(profile.seller_interval==="annual"?30:25):(profile.seller_interval==="annual"?275:250)} : {}),
       ...(customDaily !== null ? { daily: customDaily } : {}),
       ...(customMonthly !== null ? { monthly: customMonthly } : {}),
     },
@@ -680,6 +918,7 @@ function getUsageLimits(profile) {
 async function updateAndStoreUserProfile() {
   const session = await ensureValidToken({ entryPoint: "profile_update" });
   if (!session?.access_token) return;
+  await settleFirstDraft(session);
   void claimStoredFirstTouch().catch(() => {});
 
   try {
@@ -690,17 +929,20 @@ async function updateAndStoreUserProfile() {
     } = await authClient.auth.getUser();
     if (userError || !user) throw userError || new Error("User not found.");
 
+    const anonymous = session.user?.is_anonymous === true;
     const { data: profile, error: profileError } = await authClient
       .from("profiles")
       .select(
-        "email, subscription_status, api_calls_this_month, subscription_tier, current_period_end, is_legacy_plan, free_lifetime_generations_used, pack_credits, custom_daily_limit, custom_monthly_limit, custom_limit_expires_at",
+        (anonymous ? "" : "email, ") + "subscription_status, api_calls_this_month, subscription_tier, current_period_end, is_legacy_plan, free_trial_limit, seller_interval, seller_reset_at, free_lifetime_generations_used, pack_credits, custom_daily_limit, custom_monthly_limit, custom_limit_expires_at",
       )
       .eq("id", user.id)
       .single();
 
     if (profileError) throw profileError;
 
-    const accountEmail = normalizeEmail(user.email) || normalizeEmail(profile?.email);
+    if ((await getStoredSession())?.user?.id !== session.user?.id || (anonymous && session.user.id !== user.id)) return;
+    if (anonymous && profile) delete profile.email;
+    const accountEmail = anonymous ? null : normalizeEmail(user.email) || normalizeEmail(profile?.email);
     await chrome.storage.local.set({
       userProfile: profile,
       ...(accountEmail ? { [ACCOUNT_EMAIL_STORAGE_KEY]: accountEmail } : {}),
@@ -717,6 +959,7 @@ async function updateAndStoreUserProfile() {
  */
 async function fetchUserUsageCount() {
   const session = await ensureValidToken({ entryPoint: "usage_count" });
+  await settleFirstDraft(session);
   if (!session?.access_token) {
     return {
       daily: 0,
@@ -741,13 +984,13 @@ async function fetchUserUsageCount() {
     const { data: profile, error: profileError } = await authClient
       .from("profiles")
       .select(
-        "subscription_status, subscription_tier, api_calls_this_month, is_legacy_plan, free_lifetime_generations_used, pack_credits, custom_daily_limit, custom_monthly_limit, custom_limit_expires_at",
+        "subscription_status, subscription_tier, api_calls_this_month, current_period_end, is_legacy_plan, free_trial_limit, seller_interval, seller_reset_at, free_lifetime_generations_used, pack_credits, custom_daily_limit, custom_monthly_limit, custom_limit_expires_at",
       )
       .eq("id", user.id)
       .single();
     if (profileError) throw profileError;
 
-    const monthly =
+    const monthly = profile?.seller_interval==="annual"&&Date.parse(profile.seller_reset_at)<=Date.now()&&Date.parse(profile.current_period_end)>Date.now()?0:
       typeof profile?.api_calls_this_month === "number"
         ? profile.api_calls_this_month
         : 0;
@@ -778,7 +1021,7 @@ async function fetchUserUsageCount() {
       isCustomPlan: entitlement.isCustomPlan,
       limits: entitlement.limits,
       freeLifetimeUsed,
-      freeLifetimeLimit: FREE_LIFETIME_LIMIT,
+      freeLifetimeLimit: profile?.free_trial_limit ?? FREE_LIFETIME_LIMIT,
       packCredits,
       fetchedAt: Date.now(),
     };
@@ -821,6 +1064,7 @@ async function handleSignOut({ clearAccountEmail = true } = {}) {
 }
 
 async function getStoredCheckoutEmail(session) {
+  if (session?.user?.is_anonymous) return null;
   const sessionEmail = normalizeEmail(session?.user?.email);
   if (sessionEmail) return sessionEmail;
 
@@ -896,9 +1140,14 @@ async function createCheckout(message = {}) {
   };
   if (!isCreditPack) {
     body.tier = tier;
-    if (tier === "pro" && message.source === "extension_paywall" && message.offerToken) body.offerToken = message.offerToken;
-  } else if (message.packId !== undefined) {
-    body.packId = message.packId;
+    if (tier === "pro" && message.source === "extension_paywall" && message.offerToken && !message.interval) {
+      body.offerToken = message.offerToken;
+    } else {
+      body.interval = message.interval === "annual" ? "annual" : "monthly";
+      body.catalog = "seller_v2";
+    }
+  } else {
+    body.packId = message.packId ?? "credits_10";
   }
 
   try {
@@ -935,7 +1184,8 @@ async function createBatchWorkTab(job) {
   const source = await getTabIfPresent(job.sourceTabId);
   if (!source?.url) throw new Error("The batch tab was closed. Your source photos are still saved.");
   const url = new URL(source.url);
-  if (url.protocol !== "https:" || !/(^|\.)vinted\.[a-z.]+$/i.test(url.hostname)) {
+  if (url.protocol !== "https:" || !/(^|\.)vinted\.[a-z.]+$/i.test(url.hostname) ||
+      (job.checkoutOrigin && (source.pendingUrl || job.checkoutOrigin !== url.origin))) {
     throw new Error("Keep the batch tab on Vinted while listings are prepared.");
   }
   url.pathname = "/items/new";
@@ -1106,6 +1356,10 @@ async function notifyBatchProgress(job, payload) {
       Number(current.stopRevision || 0) !== message.stopRevision ||
       Number(current.currentItemIndex || 0) !== Number(message.itemIndex || 0) ||
       (current.currentGenerationAttemptId || null) !== message.generationAttemptId) return false;
+  if (isBatchCreditPause(current) && session.user.is_anonymous && current.checkoutOrigin &&
+      current.completedCount > 0 && current.completedCount < current.groups.length) {
+    message.offerTopUp = await guestCheckout.canTopUp(current).catch(() => false);
+  }
   if (!["done", "paused", "failed"].includes(payload.status)) {
     void globalThis.AutoListerTelemetry?.track(payload.status === "waiting" ? "batch_worker_waiting" : "batch_worker_progress", { batchId: job.batchId, generationAttemptId: job.currentGenerationAttemptId, reason: payload.reason, inputSource: job.inputSource, phase: payload.status, itemIndex: payload.itemIndex, completedCount: job.completedCount, total: payload.total }, "extension_background", false, job.ownerId);
   }
@@ -1116,12 +1370,15 @@ async function notifyBatchProgress(job, payload) {
       sendTabMessage(message.sourceTabId, message),
       new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("Progress controller unavailable")), 1000); }),
     ]);
+    if (response?.ok && response.showingPlans && receipt?.ownerId === job.ownerId)
+      await focusBatchPlans(receipt, current);
     return response?.ok === true;
   } catch {
     // A closed controller is an interruption, not a host crash. Keep terminal
     // evidence even when its content-script tracking call can no longer run.
     if (["done", "paused", "failed"].includes(payload.status)) {
-      void globalThis.AutoListerTelemetry?.track(message.reason === "user_stopped" ? "batch_cancelled" : `batch_${payload.status}`, { ...message.diagnostics, batchId: job.batchId, generationAttemptId: job.currentGenerationAttemptId, itemIndex: job.currentItemIndex, inputSource: job.inputSource, reason: message.reason, message: payload.message, completedCount: job.completedCount, total: payload.total }, "extension_background", false, job.ownerId);
+      void globalThis.AutoListerTelemetry?.track(message.reason === "user_stopped" ? "batch_cancelled"
+        : isBatchCreditPause(job) ? "batch_recovery_available" : `batch_${payload.status}`, { ...message.diagnostics, batchId: job.batchId, generationAttemptId: job.currentGenerationAttemptId, itemIndex: job.currentItemIndex, inputSource: job.inputSource, reason: message.reason, message: payload.message, completedCount: job.completedCount, total: payload.total }, "extension_background", false, job.ownerId);
     }
     return false;
   } finally { clearTimeout(timeout); }
@@ -1132,6 +1389,16 @@ function getBatchWorkTabIds(job) {
     .filter((tabId) => Number.isInteger(tabId) && tabId !== job?.sourceTabId);
 }
 
+function isBatchCreditPause(job) {
+  return job.status === "paused" && !job.discardRequested &&
+    ["free_lifetime_limit","batch_capacity_reached"].includes(job.reason);
+}
+
+function batchRecoveryStatus(job) {
+  if (isBatchCreditPause(job)) return "credits";
+  return job.discardRequested ? "discard_pending" : job.status;
+}
+
 async function notifyBatchRecoveryNudge(job) {
   if ((await getStoredSession())?.user?.id !== job.ownerId) return;
   await Promise.allSettled(getBatchWorkTabIds(job).map((tabId) =>
@@ -1139,7 +1406,8 @@ async function notifyBatchRecoveryNudge(job) {
       type: "SHOW_BATCH_RECOVERY_NUDGE",
       ownerId: job.ownerId,
       batchId: job.batchId,
-      status: job.discardRequested ? "discard_pending" : job.status,
+      status: batchRecoveryStatus(job),
+      includeBackPhoto: job.includeBackPhoto === true,
     }),
   ));
 }
@@ -1249,6 +1517,10 @@ async function writeBatchRecovery(job, updates, options = {}) {
     sessionId: job.sessionId,
     inputSource: job.inputSource || "phone",
     groups: job.groups,
+    firstCompleted: job.firstCompleted === true,
+    ...(job.checkoutOrigin ? {checkoutOrigin:job.checkoutOrigin} : {}),
+    includeBackPhoto: job.includeBackPhoto === true,
+    trialBatch: job.trialBatch === true,
     capacityEnd: job.capacityEnd ?? job.groups.length,
     readyItems: readyBatchItems(job),
     deferredItems: job.deferredItems || [],
@@ -1323,6 +1595,8 @@ function publicBatchRecovery(job) {
     sessionId: job.sessionId,
     inputSource: job.inputSource,
     groups: job.groups,
+    firstCompleted: job.firstCompleted === true,
+    includeBackPhoto: job.includeBackPhoto === true,
     readyItems: readyBatchItems(job),
     deferredItems: job.deferredItems || [],
     completedCount: Math.max(0, Number(job.completedCount || 0)),
@@ -1425,6 +1699,23 @@ function readyBatchItems(job) {
   return job.readyItems || Array.from({ length: job.completedCount || 0 }, (_, i) => i + 1);
 }
 
+function remainingBatchPlan(job, available = Infinity) {
+  const ready = new Set(readyBatchItems(job));
+  return AutoListerBatchCredits.plan(job.groups.filter((_, i) => !ready.has(i + 1)), job.includeBackPhoto, available);
+}
+
+function affordableBatchItems(job, capacity) {
+  if (!capacity?.allowed || !(capacity.available > 0)) return 0;
+  if (!job.includeBackPhoto) return Math.floor(capacity.available);
+  if (capacity.requiresPaidBatch) return 0;
+  return remainingBatchPlan(job, capacity.available).count;
+}
+
+function canBuyBatchCredits(capacity) {
+  return capacity?.allowed === true ||
+    ["free_lifetime_limit", "monthly_limit", "daily_limit"].includes(capacity?.reason);
+}
+
 async function runBatchGenerationJob(job) {
   const { groups } = job;
   let activeItemIndex = job.currentItemIndex || 0;
@@ -1442,8 +1733,33 @@ async function runBatchGenerationJob(job) {
   try {
     for (let index = 0; index < groups.length; index += 1) {
       if (readyBatchItems(job).includes(index + 1) || job.deferredItems?.includes(index + 1)) continue;
+      // Only a Back batch can have unused reservations. Its last affordable
+      // tab settles the pending photos before we check for returned credits.
+      let backCapacity;
+      if (job.includeBackPhoto && job.completedCount >= job.capacityEnd &&
+          !job.stopRequested && !job.deferredItems?.length && job.completedCount) {
+        const check = await getBatchCapacity();
+        if (!check.ok || !canBuyBatchCredits(check.capacity))
+          throw Error(check.error || check.capacity?.message || "Could not check the remaining credits.");
+        backCapacity = check.capacity;
+        job.capacityEnd = job.completedCount + affordableBatchItems(job, backCapacity);
+      }
       if (job.completedCount >= job.capacityEnd) {
-        throw new Error("No drafts left. Add credits to resume the remaining items.");
+        // A planned credit boundary is recoverable. An actual photo failure
+        // or a seller stop takes precedence over opening checkout.
+        if (photoFailure) throw photoFailure;
+        if (job.stopRequested || job.deferredItems?.length || !job.completedCount)
+          throw Error("Batch paused. Resume to retry the remaining items.");
+        const reason = job.trialBatch ? "free_lifetime_limit" : "batch_capacity_reached";
+        const message = job.includeBackPhoto ? "Add credits to continue with back photos." :
+          "No drafts left. Add credits to resume the remaining items.";
+        await persistBatchRecovery(job, {status:"paused", reason, message});
+        await notifyBatchRecoveryNudge(job);
+        await notifyBatchProgress(job, {status:"paused", current:job.completedCount,
+          total:groups.length, reason, message, ...(backCapacity && {
+            offerTopUp: true, creditTier: backCapacity.tier, remainingCredits: remainingBatchPlan(job).total,
+          })});
+        return;
       }
       activeItemIndex = index + 1;
       if (job.stopRequested || (await getStoredSession())?.user?.id !== job.ownerId) {
@@ -1498,10 +1814,13 @@ async function runBatchGenerationJob(job) {
       const result = await sendTabMessage(workTab.id, {
         type: "RUN_BATCH_ITEM",
         finalItem: job.completedCount + 1 === groups.length,
+        settleForCredits: job.includeBackPhoto && job.completedCount + 1 >= job.capacityEnd,
+        includeBackPhoto: job.includeBackPhoto === true && AutoListerBatchCredits.wantsBack(groups[index], true),
         ownerId: job.ownerId,
         batchId: job.batchId,
         itemIndex: index + 1,
         totalItems: groups.length,
+        firstCompleted: job.firstCompleted === true,
         generationAttemptId: job.currentGenerationAttemptId || null,
         files: groups[index],
       }).catch(async error => {
@@ -1523,6 +1842,10 @@ async function runBatchGenerationJob(job) {
         if (!job.stopRequested && result.photoFailure && !result.uploadBlocked &&
             !(await chrome.storage.local.get(BATCH_GENERATION_REQUEST_KEY))[BATCH_GENERATION_REQUEST_KEY]) {
           photoFailure = error;
+          // A deferred one-credit group cannot lend its slot to a two-credit
+          // group. Preserve the existing upload recovery path and reprice on resume.
+          if (job.includeBackPhoto && !AutoListerBatchCredits.wantsBack(groups[index], true))
+            job.capacityEnd = Math.max(job.completedCount, job.capacityEnd - 1);
           await persistBatchRecovery(job, {
             deferredItems: [...(job.deferredItems || []), activeItemIndex],
             hadIssues: true, currentWorkTabId: null, diagnostics: { ...job.diagnostics, ...error.batchEvidence },
@@ -1656,8 +1979,11 @@ async function startBatchGeneration(message, sender) {
   if (!sourceTabId) {
     return { ok: false, error: "Could not find the current Vinted tab." };
   }
-  const ownerId = (await getStoredSession())?.user?.id;
+  const owner = (await getStoredSession())?.user;
+  const ownerId = owner?.id;
   if (!ownerId) return { ok: false, error: "Please sign in before starting a batch." };
+  if (message.expectedOwnerId !== undefined && message.expectedOwnerId !== ownerId)
+    return {ok:false, error:"Your account changed. Reopen Batch."};
   const savedBlock = await savedBatchStartBlock(ownerId, sourceTabId);
   if (savedBlock) return savedBlock;
 
@@ -1687,6 +2013,9 @@ async function startBatchGeneration(message, sender) {
   }
 
   const requestedCount = groups.length;
+  const includeBackPhoto = message.includeBackPhoto === true && !owner.is_anonymous;
+  const startCount = affordableBatchItems({ groups, includeBackPhoto }, capacity);
+  if (startCount <= 0) return { ok:false, error:"Check your credits before starting this batch." };
 
   if (activeTabJob) {
     return {
@@ -1712,7 +2041,11 @@ async function startBatchGeneration(message, sender) {
       sessionId: message.sessionId,
       inputSource: message.inputSource === "computer" ? "computer" : "phone",
       groups,
-      capacityEnd: Math.min(available, requestedCount),
+      firstCompleted: message.firstCompleted === true,
+      ...(message.fromCheckout || owner.is_anonymous ? {checkoutOrigin:new URL(sender.url).origin} : {}),
+      trialBatch: capacity.requiresPaidBatch === true,
+      includeBackPhoto,
+      capacityEnd: Math.min(startCount, requestedCount),
       completedCount: 0,
       currentItemIndex: 0,
       currentWorkTabId: null,
@@ -1730,6 +2063,14 @@ async function startBatchGeneration(message, sender) {
     } catch (error) {
       if (activeTabJob === job) activeTabJob = null;
       return { ok: false, error: "Could not save this batch for recovery." };
+    }
+    // Once the checkpoint is durable a disappearing content script cannot
+    // leave a second copy of this exact preview waiting for another start.
+    if (message.previewRevision && validReceipt(message.previewRevision)) {
+      await guestCheckout.admitted(job);
+      await batchPreviewStore.handle({
+        type:"BATCH_PREVIEW_CLEAR", ownerId, revision:message.previewRevision,
+      }, sourceTabId, new URL(sender.url).origin).catch(() => {});
     }
     runBatchGenerationJob(job);
     return {
@@ -1839,6 +2180,7 @@ function mutateBatchReviews(operation) {
 
 function publicBatchReview(record) {
   return { ownerId: record.ownerId, batchId: record.batchId, total: record.total, readyCount: record.tabs.filter(Number.isInteger).length,
+    firstCompleted: record.firstCompleted === true,
     missing: record.missing || [], textReady: record.textReady,
     readyItems: record.tabs.map((tabId, index) => Number.isInteger(tabId) ? index + 1 : null).filter(Boolean),
     following: record.following !== false, pauseReason: record.pauseReason || null };
@@ -1857,6 +2199,7 @@ async function recordBatchWorkStart(job, itemIndex, tabId) {
     const old = records[job.batchId];
     const next = old?.ownerId === job.ownerId ? old : {
       batchId: job.batchId, ownerId: job.ownerId, sourceTabId: job.sourceTabId,
+      firstCompleted: job.firstCompleted === true,
       total: job.groups.length, tabs: [], following: true, expiresAt: job.expiresAt,
     };
     next.textReady = null;
@@ -1868,6 +2211,32 @@ async function recordBatchWorkStart(job, itemIndex, tabId) {
     return next;
   });
   await notifyBatchReview(record);
+  await followBatchTab(record, job, tabId);
+}
+
+// A Stripe tab can put auto-follow on hold. At the credit boundary, return
+// only from the last generated form, never from another tab or an edit.
+async function focusBatchPlans(record, job) {
+  const last = job.lastCompletedWorkTabId;
+  const eligible = r => r?.ownerId === job.ownerId && r.sourceTabId === job.sourceTabId &&
+    (r.following || r.pauseReason === "other_tab") && r.tabs.includes(last);
+  if (!isBatchCreditPause(job) || !Number.isInteger(last) || !eligible(record)) return;
+  const foreground = async () => {
+    const [tab, source] = await Promise.all([getTabIfPresent(last), getTabIfPresent(job.sourceTabId)]);
+    return tab?.active && !tab.pendingUrl && isBatchCreateTab(tab) && isBatchCreateTab(source) &&
+      !source.pendingUrl && source.windowId === tab.windowId && (await chrome.windows.get(tab.windowId)).focused;
+  };
+  if (!await foreground()) return;
+  const allowed = await sendTabMessage(last, {type:"CAN_BATCH_AUTO_FOLLOW", batchId:job.batchId});
+  if (!allowed?.ok) return;
+  const live = await getStoredBatchRecovery();
+  if (!live || live.batchId !== job.batchId || live.updatedAt !== job.updatedAt ||
+      !isBatchCreditPause(live) || !eligible(await mutateBatchReviews(records => records[job.batchId])) ||
+      (await getStoredSession())?.user?.id !== job.ownerId || !await foreground()) return;
+  await activateTab(job.sourceTabId);
+}
+
+async function followBatchTab(record, job, tabId) {
   if (!record.following) return;
   const active = await new Promise(resolve => chrome.tabs.query({ active: true, lastFocusedWindow: true }, tabs => resolve(tabs?.[0] || null)));
   if (active?.id !== record.sourceTabId && !record.tabs.includes(active?.id)) {
@@ -2153,7 +2522,8 @@ async function getBatchRecoveryForTab(sender) {
       ok: true,
       recovery: null,
       nudge: ["paused", "expired"].includes(job.status) && getBatchWorkTabIds(job).includes(sourceTabId),
-      recoveryStatus: job.discardRequested ? "discard_pending" : job.status,
+      recoveryStatus: batchRecoveryStatus(job),
+      includeBackPhoto: job.includeBackPhoto === true,
       ownerId: job.ownerId,
       batchId: job.batchId,
     };
@@ -2186,19 +2556,24 @@ function withTabJobAdmission(operation) {
   return result;
 }
 
-function focusBatchRecovery(sender) {
-  return withBatchRecoveryControl(() => focusBatchRecoveryIntent(sender));
+function focusBatchRecovery(sender, batchId) {
+  return withBatchRecoveryControl(() => focusBatchRecoveryIntent(sender, batchId));
 }
 
-async function focusBatchRecoveryIntent(sender) {
+async function focusBatchRecoveryIntent(sender, batchId) {
   const job = await getStoredBatchRecovery();
   const accountId = (await getStoredSession())?.user?.id;
   const callerTabId = sender?.tab?.id;
+  const review = batchId && job?.batchId === batchId && isBatchCreditPause(job) &&
+    (await chrome.storage.local.get(BATCH_REVIEW_STORAGE_KEY))[BATCH_REVIEW_STORAGE_KEY]?.[batchId];
+  const reviewedTab = review?.ownerId === accountId && Number.isInteger(callerTabId) &&
+    review?.tabs?.includes(callerTabId) && isBatchCreateTab(sender.tab);
   if (
     !job ||
+    (batchId && job.batchId !== batchId) ||
     !accountId || job.ownerId !== accountId ||
     !["paused", "expired"].includes(job.status) ||
-    !getBatchWorkTabIds(job).includes(callerTabId)
+    (!reviewedTab && !getBatchWorkTabIds(job).includes(callerTabId))
   ) {
     return { ok: false, error: "Batch recovery is unavailable from this tab." };
   }
@@ -2208,6 +2583,7 @@ async function focusBatchRecoveryIntent(sender) {
     await activateTab(existingSource.id);
     sendTabMessage(existingSource.id, {
       type: "SHOW_BATCH_RECOVERY",
+      showPlans: !!reviewedTab && isBatchCreditPause(job),
       recovery: publicBatchRecovery(job),
     }).catch(() => {});
     return { ok: true, sourceTabId: existingSource.id, recreated: false };
@@ -2255,6 +2631,12 @@ async function resumeBatchGenerationIntent(message, sender) {
   if (message.batchId !== job.batchId || (sender?.tab?.id !== job.sourceTabId && !getBatchWorkTabIds(job).includes(sender?.tab?.id))) {
     return { ok: false, error: "This saved batch is no longer available from this control." };
   }
+  if (message.checkoutUpdatedAt !== undefined) {
+    if (job.updatedAt !== message.checkoutUpdatedAt || job.status !== "paused" ||
+        job.sourceTabId !== sender.tab.id || !job.completedCount || !isBatchCreditPause(job))
+      return {ok:false, error:"The saved batch changed. Reopen Batch."};
+    job.checkoutOrigin = new URL(sender.url).origin;
+  }
   if (job.discardRequested) return { ok: false, discardPending: true,
     error: "Finish discarding this batch.", recovery: publicBatchRecovery(job) };
   const resumeStopRevision = Number(job.stopRevision || 0);
@@ -2267,12 +2649,20 @@ async function resumeBatchGenerationIntent(message, sender) {
       recovery: publicBatchRecovery(job),
     };
   }
-  if (job.completedCount >= job.capacityEnd) {
+  if (job.completedCount >= job.capacityEnd || (job.includeBackPhoto && job.deferredItems?.length && !job.currentGenerationAttemptId)) {
     const { capacity, error } = await getBatchCapacity();
-    if (!capacity?.allowed || !(capacity.available > 0)) return {
+    const count = affordableBatchItems(job, capacity);
+    if (!count) return {
       ok: false, error: error || capacity?.message || "Add credits to resume the remaining items.",
+      creditTier: capacity?.tier,
+      remainingCredits: job.includeBackPhoto ? remainingBatchPlan(job).total : undefined,
+      creditPause: (job.includeBackPhoto ? canBuyBatchCredits(capacity) :
+        capacity?.allowed === false && capacity.available === 0 && capacity.reason === "free_lifetime_limit") &&
+        job.completedCount > 0 &&
+        !job.deferredItems?.length && isBatchCreditPause(job),
     };
-    job.capacityEnd = job.completedCount + Math.floor(capacity.available);
+    job.trialBatch = capacity.requiresPaidBatch === true;
+    job.capacityEnd = job.completedCount + count;
   }
   await persistBatchRecovery(job, { hadIssues: true });
   try {
@@ -2318,6 +2708,8 @@ async function resumeBatchGenerationIntent(message, sender) {
       if (activeTabJob === job) activeTabJob = null;
       throw error;
     }
+    if (message.checkoutUpdatedAt !== undefined && job.checkoutOrigin &&
+        (await getStoredSession())?.user?.is_anonymous) await guestCheckout.admitted(job);
     runBatchGenerationJob(job);
     return {
       ok: true,
@@ -2683,6 +3075,7 @@ async function startWardrobeRewrite(message, sender) {
 
 async function getBatchCapacity() {
   let session = await ensureValidToken({ entryPoint: "batch_capacity" });
+  if (!await settleFirstDraft(session)) return { ok: false, status: 503, reason: "service_unavailable" };
   if (!session?.access_token) {
     return {
       ok: false,
@@ -2717,6 +3110,11 @@ async function getBatchCapacity() {
       };
     }
 
+    // An older API can mark every packless account as a one-item trial.
+    // Normalize once so the organizer, worker and saved batch agree.
+    if (payload.requiresPaidBatch && (payload.limits?.freeLifetime > 1 || payload.available > 1)) {
+      payload.requiresPaidBatch = false;
+    }
     return { ok: true, capacity: payload };
   } catch (err) {
     console.error("[Background] Batch capacity exception:", err);
@@ -2845,7 +3243,7 @@ async function verifyEmailOtp({ email, token }) {
   };
 }
 
-function closeAuthHandoffTab(sender, delayMs = 0) {
+function closeHandoffTab(sender, delayMs = 0) {
   const tabId = sender?.tab?.id;
   if (typeof tabId !== "number") return;
   const close = () => {
@@ -2853,13 +3251,13 @@ function closeAuthHandoffTab(sender, delayMs = 0) {
       chrome.tabs.remove(tabId, () => {
         if (chrome.runtime.lastError) {
           console.debug(
-            "Could not close auth callback tab:",
+            "Could not close callback tab:",
             chrome.runtime.lastError.message,
           );
         }
       });
     } catch (error) {
-      console.debug("Could not close auth callback tab:", error);
+      console.debug("Could not close callback tab:", error);
     }
   };
   const delay = Math.min(Math.max(Number(delayMs) || 0, 0), 5000);
@@ -2868,6 +3266,61 @@ function closeAuthHandoffTab(sender, delayMs = 0) {
   } else {
     close();
   }
+}
+
+// Associate the hosted checkout with the exact paused member batch. The
+// success page is a return signal. Capacity is checked again by the worker.
+chrome.tabs.onUpdated?.addListener((tabId, change) => {
+  if (!change.url) return;
+  void (async () => {
+    const item = (await chrome.storage.session.get(BATCH_CHECKOUT_KEY))[BATCH_CHECKOUT_KEY];
+    if (item?.tabId !== tabId) return;
+    if (!isBatchCreateTab({url:change.url}) || new URL(change.url).origin !== item.origin)
+      await chrome.storage.session.remove(BATCH_CHECKOUT_KEY);
+  })().catch(() => {});
+});
+async function rememberBatchCheckout(message, sender, url) {
+  const checkout = new URL(url);
+  const sessionId = checkout.pathname.match(/^\/c\/pay\/(cs_[a-zA-Z0-9_]+)\/?$/)?.[1];
+  if (!sessionId || checkout.origin !== "https://checkout.stripe.com") return;
+  const job = await getStoredBatchRecovery();
+  if (!job || job.batchId !== message.resumeBatchId ||
+      job.sourceTabId !== sender.tab?.id || job.ownerId !== message.expectedAccountId ||
+      !job.completedCount || !isBatchCreditPause(job)) return;
+  await chrome.storage.session.set({[BATCH_CHECKOUT_KEY]:{
+    sessionId, batchId:job.batchId, ownerId:job.ownerId, tabId:job.sourceTabId,
+    updatedAt:job.updatedAt, origin:new URL(sender.url).origin, expires:Date.now()+30*60*1000,
+  }});
+}
+
+async function returnToMemberBatch(sender) {
+  if (sender.frameId !== 0 || !sender.tab || !sender.url) return false;
+  const url = new URL(sender.url);
+  const ids = url.searchParams.getAll("session_id");
+  if (url.origin !== "https://autolister.app" || !/^\/success\/?$/.test(url.pathname) ||
+      ids.length !== 1 || url.searchParams.has("preview") || url.searchParams.has("dev")) return false;
+  const pending = (await chrome.storage.session.get(BATCH_CHECKOUT_KEY))[BATCH_CHECKOUT_KEY];
+  if (!pending || pending.sessionId !== ids[0] || pending.expires <= Date.now()) return false;
+  const tab = await getTabIfPresent(pending.tabId);
+  if (!isBatchCreateTab(tab) || tab.pendingUrl || new URL(tab.url).origin !== pending.origin) return false;
+  const {capacity} = await getBatchCapacity();
+  if (!capacity?.allowed || capacity.requiresPaidBatch || !(capacity.available > 0)) return false;
+  const {recovery} = await getBatchRecovery({tab});
+  if (!recovery || !affordableBatchItems(recovery, capacity) || recovery.batchId !== pending.batchId || recovery.ownerId !== pending.ownerId ||
+      recovery.updatedAt !== pending.updatedAt || recovery.status !== "paused" || recovery.discardRequested) return false;
+  const source = await getTabIfPresent(tab.id);
+  if (!isBatchCreateTab(source) || source.pendingUrl || new URL(source.url).origin !== pending.origin) return false;
+  const active = await activateTab(tab.id);
+  if (!isBatchCreateTab(active) || active.pendingUrl || new URL(active.url).origin !== pending.origin) return false;
+  await chrome.storage.session.remove(BATCH_CHECKOUT_KEY);
+  const received = await sendTabMessage(tab.id, {type:"BATCH_CHECKOUT_RETURN",
+    origin:pending.origin, ownerId:pending.ownerId, batchId:pending.batchId, updatedAt:pending.updatedAt});
+  if (!received?.ok) return false;
+  if (sender.tab.openerTabId === tab.id && sender.tab.id !== tab.id) {
+    const receipt = await getTabIfPresent(sender.tab.id);
+    if (receipt?.url === sender.url && !receipt.pendingUrl) closeHandoffTab(sender);
+  }
+  return true;
 }
 
 async function notifyVintedTabsCheckoutFulfilled() {
@@ -2949,9 +3402,20 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     sendResponse({ installed: true });
     return false;
   }
+  if (message?.type === "GUEST_CHECKOUT_RETURN") {
+    guestCheckout.focusReturn(message, sender).then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
+
+  // Tabs already open during installation do not receive the content script.
+  if (message?.type === "CAPTURE_ATTRIBUTION") {
+    captureWebsiteAttribution(message.attribution, sender).then(sendResponse,
+      () => sendResponse({ ok: false, error: "attribution_storage_unavailable" }));
+    return true;
+  }
 
   if (message?.type === "GET_BILLING_PORTAL") {
-    if (!sender.url || !/^https:\/\/autolister\.app\/pricing\/?(?:[?#]|$)/.test(sender.url)) return false;
+    if (!sender.url || !/^https:\/\/autolister\.app\/(?:(?:fr|de|nl|pl|es|it|pt|el)\/)?pricing\/?(?:[?#]|$)/.test(sender.url)) return false;
     getBillingPortal(message).then(sendResponse);
     return true;
   }
@@ -2977,14 +3441,15 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     if (!isAllowedAuthHandoffSender(sender)) return false;
     acceptExternalAuthHandoff(message.session).then((response) => {
       sendResponse(response);
-      if (response?.ok) closeAuthHandoffTab(sender, message.closeDelayMs);
+      if (response?.ok) closeHandoffTab(sender, message.closeDelayMs);
     });
     return true;
   }
 
   if (message?.type === "CHECKOUT_FULFILLED") {
     updateAndStoreUserProfile()
-      .then(() => notifyVintedTabsCheckoutFulfilled())
+      .then(() => returnToMemberBatch(sender))
+      .then(resumed => resumed || notifyVintedTabsCheckoutFulfilled())
       .then(() => sendResponse({ ok: true }))
       .catch((error) =>
         sendResponse({
@@ -3008,9 +3473,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (["AUTOLISTER_TELEMETRY", "AUTOLISTER_TELEMETRY_FLUSH"].includes(message?.type)) return false;
   (async () => {
     switch (message.type) {
+      case "GUEST_CHECKOUT_FIELD":
+      case "GUEST_CHECKOUT_START":
+      case "GUEST_CHECKOUT_STATUS":
+        sendResponse(await guestCheckout.handle(message, sender));
+        break;
+      case "GUEST_BATCH_FIRST_TAB":
+        sendResponse(await openGuestBatchFirstTab(message, sender));
+        break;
+      case "BATCH_PREVIEW_SAVE":
+      case "BATCH_PREVIEW_LOAD":
+      case "BATCH_PREVIEW_ADVANCE":
+      case "BATCH_PREVIEW_CLEAR":
+        sendResponse(await batchPreviewRequest(message, sender)
+          .catch(() => ({ ok: false, error: "preview_unavailable" })));
+        break;
+      case "CREATE_FIRST_DRAFT":
+        sendResponse(await createFirstDraft(message, sender).catch(() => ({ ok: false, status: 503 })));
+        break;
       case "CLAIM_LISTING_TOUR": {
         const expected = message.expectedUserId;
         if (sender.id !== chrome.runtime.id || typeof expected !== "string" || !expected ||
+          (expected === "guest" && !firstDraftSender(sender)) ||
           (listingTourClaims.get(expected) || 0) > Date.now()) {
           sendResponse({ ok: true, claimed: false });
           break;
@@ -3021,8 +3505,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         try {
           const key = "listingTourV1:" + expected;
           const data = await chrome.storage.local.get(["supabaseSession", key]);
-          const claimed = data.supabaseSession?.user?.id === expected &&
-            Boolean(data.supabaseSession?.access_token) && !data[key];
+          const session = data.supabaseSession;
+          const claimed = !data[key] && (expected === "guest"
+            ? !session?.access_token
+            : session?.user?.id === expected && Boolean(session?.access_token));
           if (!claimed) listingTourClaims.delete(expected);
           sendResponse({ ok: true, claimed });
         } catch {
@@ -3048,10 +3534,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           for (let attempt = 0; attempt < 2; attempt++) {
             const session = await ensureValidToken({}, { allowUsable: true, forceRefresh: attempt === 1, expectedUserId: expected });
             if (!session || session.user?.id !== expected) throw new Error("Sign in to the same account to open your model.");
+            if ((createPhotos || message.body?.action === "create") && !await settleFirstDraft(session)) {
+              sendResponse({ ok: false, status: 503 });
+              return;
+            }
             const endpoint = listingPhotos ? `/api/listing-model-photos${message.method === "GET" ? "?id=" + encodeURIComponent(message.id) : ""}` : "/api/user/model";
             result = await fetch(`${API_BASE}${endpoint}`, {
               method: message.method,
-              headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json", "X-Autolister-Client": "extension" },
+              headers: {
+                Authorization: `Bearer ${session.access_token}`,
+                "Content-Type": "application/json",
+                "X-Autolister-Client": "extension",
+                ...(listingPhotos ? { "X-Autolister-Photo-Mode": "single-v1" } : {}),
+              },
               ...(message.method !== "GET" ? { body: JSON.stringify(createPhotos ? { action: "create", sources: message.sources, sourceKey: message.sourceKey } : listingPhotos ? { id: message.id, action: message.action } : message.body) } : {}),
               signal: AbortSignal.timeout(15000),
             });
@@ -3064,11 +3559,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         break;
       }
       case "CAPTURE_ATTRIBUTION":
-        if (!isAttributionBridgeSender(sender)) {
-          sendResponse({ ok: false, error: "invalid_sender" });
-          break;
-        }
-        try { sendResponse(await captureWebsiteAttribution(message.attribution)); }
+        try { sendResponse(await captureWebsiteAttribution(message.attribution, sender)); }
         catch { sendResponse({ ok: false, error: "attribution_storage_unavailable" }); }
         break;
 
@@ -3088,10 +3579,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case "GET_ACCESS_TOKEN":
         const accessDiagnostic = authRequestDiagnostic(message, "access_token_request");
-        const session = await ensureValidToken(accessDiagnostic, {
+        let session = await ensureValidToken(accessDiagnostic, {
           allowUsable: true, forceRefresh: message.forceRefresh === true,
           expectedUserId: message.expectedUserId,
         });
+        if (session?.user?.id && (message.expectedUserId || message.authContext?.entryPoint === "generate")) {
+          // A receipt claim can refresh credentials, or the seller can switch
+          // accounts while it is in flight. Never pass on the stale token.
+          const settled = await settleFirstDraft(session);
+          const current = await getStoredSession();
+          if (current?.user?.id !== session.user.id) {
+            sendResponse({ accountChanged: true });
+            break;
+          }
+          if (!settled) {
+            sendResponse({ renewalPending: true, userId: session.user.id });
+            break;
+          }
+          session = current;
+        }
         observeAuthAction(accessDiagnostic, session?.access_token ? "credentials_returned" : "credentials_unavailable");
         sendResponse(
           session
@@ -3181,6 +3687,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       case "CREATE_CHECKOUT": {
         const checkout = await createCheckout(message);
+        if (checkout.ok && message.resumeBatchId)
+          await rememberBatchCheckout(message, sender, checkout.url).catch(() => {});
         sendResponse(checkout);
         break;
       }
@@ -3198,7 +3706,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         break;
 
       case "FOCUS_BATCH_RECOVERY":
-        sendResponse(await focusBatchRecovery(sender));
+        sendResponse(await focusBatchRecovery(sender, message.batchId));
         break;
 
       case "RESUME_BATCH_GENERATION":

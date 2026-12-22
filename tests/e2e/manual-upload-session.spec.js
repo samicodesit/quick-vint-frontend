@@ -1,3 +1,4 @@
+const { closeInstallTab, localOnlyArgs } = require("./isolated-install");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -14,12 +15,13 @@ test("removing every manual photo retires its storage session before adding a ne
   const storedFiles = new Map();
   const context = await chromium.launchPersistentContext(profile, {
     channel: "chromium", headless: true,
-    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+    args: [...localOnlyArgs, `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
   });
   try {
     // Real installed content script, worker, file-input events, image encoding,
     // and multipart requests. External storage and marketplace are isolated.
     const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
+    await closeInstallTab(worker);
     await worker.evaluate(async () => {
       await chrome.storage.local.set({ supabaseSession: {
         access_token: "fixture-token", user: { id: "fixture-seller" },

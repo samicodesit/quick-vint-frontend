@@ -1,3 +1,4 @@
+const { closeInstallTab, localOnlyArgs } = require("./isolated-install");
 const { test, expect, chromium } = require("@playwright/test");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -36,7 +37,7 @@ test("auth outcomes survive repeated failed transport, worker restart and duplic
   async function launch() {
     context = await chromium.launchPersistentContext(profile, {
       channel: "chromium", headless: true, offline: true,
-      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+      args: [...localOnlyArgs, `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
     await context.route(/^https?:\/\//, route => route.request().url().startsWith(endpoint) ? route.continue() : route.abort());
     const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
@@ -57,6 +58,7 @@ test("auth outcomes survive repeated failed transport, worker restart and duplic
   }
   try {
     let worker = await launch();
+    await closeInstallTab(worker);
     const proof = await worker.evaluate(async () => {
       await chrome.storage.local.set({ supabaseSession: { user: { id: "fixture-account" }, access_token: "fixture-token" } });
       const emitted = [];

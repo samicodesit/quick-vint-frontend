@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const { openBatchJourney } = require("./batch-journey");
 
-test("homepage appearance follows the first-party site across open extension controls", async () => {
+test("fresh installs and previous control assignments both use the redesign", async () => {
   const fixture = await openBatchJourney();
   try {
     const site = await fixture.context.newPage();
@@ -14,21 +14,18 @@ test("homepage appearance follows the first-party site across open extension con
     const generate = fixture.controller.locator("#quickvint-gen-btn");
     const nativeTitle = fixture.controller.locator('[data-testid="title--input"]');
     const before = await nativeTitle.evaluate(el => getComputedStyle(el).backgroundColor);
-    const initial = await generate.evaluate(el => getComputedStyle(el).backgroundImage);
-    for (const variant of ["b", "a"]) {
-      await site.evaluate(value => { document.documentElement.dataset.autolisterAppearance = value; }, variant);
-      await expect.poll(() => popup.locator("html").evaluate(el =>
-        el.hasAttribute("data-autolister-arch-controls"))).toBe(variant === "b");
-      const image = () => generate.evaluate(el => getComputedStyle(el).backgroundImage);
-      if (variant === "b") {
-        await expect.poll(image).toBe(
-          "linear-gradient(115deg, rgb(17, 19, 21) 15%, rgb(27, 77, 62) 100%)",
-        );
-      } else {
-        await expect.poll(image).toBe(initial);
-      }
-      expect(await nativeTitle.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(before);
-    }
+    const assertAppearance = async () => {
+      await expect(generate).toHaveCSS("background-image",
+        "linear-gradient(115deg, rgb(17, 19, 21) 15%, rgb(27, 77, 62) 100%)");
+      await expect(nativeTitle).toHaveCSS("background-color", before);
+      expect(await popup.locator("html").evaluate(el =>
+        getComputedStyle(el).getPropertyValue("--autolister-arch-action").trim())).toBe("#111315");
+    };
+    await assertAppearance();
+    await site.evaluate(() => { document.documentElement.dataset.autolisterAppearance = "a"; });
+    await fixture.worker.evaluate(() => chrome.storage.local.set({ archAppearance: false }));
+    await popup.reload();
+    await assertAppearance();
     expect(fixture.requests).toHaveLength(0);
   } finally {
     await fixture.close();
@@ -40,17 +37,12 @@ test("the redesign hides the August notice for a signed-out seller with an unrea
     readySelector: '[data-testid="title--input"]',
     beforeNavigate: async ({ worker }) => worker.evaluate(async () => {
       await chrome.storage.local.remove(["supabaseSession", "userProfile"]);
-      await chrome.storage.local.set({ archAppearance: true });
+      await chrome.storage.local.set({ archAppearance: false });
     }),
   });
   try {
     const notice = fixture.controller.locator("#quickvint-release-update-widget");
     await expect(notice).toBeAttached();
-    await expect(notice).toBeHidden();
-    await fixture.worker.evaluate(() => chrome.storage.local.set({ archAppearance: false }));
-    await notice.getByRole("button", { name: /AutoLister AI/ }).click();
-    await expect(notice.getByRole("heading", { name: "What’s new" })).toBeVisible();
-    await fixture.worker.evaluate(() => chrome.storage.local.set({ archAppearance: true }));
     await expect(notice).toBeHidden();
   } finally {
     await fixture.close();

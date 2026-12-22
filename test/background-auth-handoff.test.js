@@ -25,6 +25,7 @@ async function runBackgroundHandoff(
   const telemetryEvents = [];
   let externalListener;
   let internalListener;
+  let storageListener;
   let installedListener;
   let authStateListener;
   let clientOptions;
@@ -130,7 +131,9 @@ async function runBackgroundHandoff(
     runtime: {
       id: "test-extension-id",
       lastError: null,
-      getManifest: () => ({ version: options.manifestVersion || "1.0.0" }),
+      getManifest: () => ({ version: options.manifestVersion || "1.0.0",
+        content_scripts: require("../manifest.json").content_scripts }),
+      getURL: path => "chrome-extension://test-extension-id/" + path,
       setUninstallURL(_url, callback) {
         callback?.();
       },
@@ -152,6 +155,7 @@ async function runBackgroundHandoff(
       onSuspend: { addListener() {} },
     },
     storage: {
+      onChanged: { addListener(listener) { storageListener = listener; } },
       local: {
         async get(key) {
           if (typeof key === "string") return { [key]: storageValue(storageData[key]) };
@@ -177,8 +181,10 @@ async function runBackgroundHandoff(
       remove(tabId) {
         removedTabs.push(tabId);
       },
-      query(_query, callback) {
-        callback([]);
+      query(query, callback) {
+        if (callback) return callback([]);
+        options.onTabQuery?.(query);
+        return Promise.resolve(options.tabs || []);
       },
       sendMessage() {},
     },
@@ -188,7 +194,14 @@ async function runBackgroundHandoff(
   const sandbox = {
     console,
     TextEncoder,
-    navigator: { userAgent: "Chrome" },
+    atob,
+    setInterval,
+    clearInterval,
+    navigator: { userAgent: "Chrome", language: options.language || "en-US" },
+    Intl: {
+      Locale: Intl.Locale,
+      DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone: options.timeZone || "UTC" }) }),
+    },
     chrome,
     fetch: options.fetch || (async () => ({ ok: true, json: async () => ({}) })),
     setTimeout(callback, delay) {
@@ -264,6 +277,11 @@ async function runBackgroundHandoff(
     fireTimer: (delay) => timers.findLast(timer => timer.delay === delay)?.callback(),
     refreshToken: () => vm.runInContext("refreshTokenWithRetry()", sandbox),
     emitAuthState: (event, session) => authStateListener(event, session),
+    changeSession(session) {
+      const oldValue = storageData.supabaseSession;
+      storageData.supabaseSession = session;
+      storageListener({ supabaseSession: { oldValue, newValue: session } }, "local");
+    },
   };
 }
 
@@ -646,28 +664,44 @@ test("phone metadata proxy exposes Retry-After, scopes its timeout and never ret
   assert.equal(ordinary.retryAfter, undefined); assert.equal(requests.length, 2); assert.equal(requests[1].options.signal, undefined);
 });
 
-test("background opens onboarding only for fresh installs", async (t) => {
-  await t.test("fresh install keeps the welcome page", async () => {
-    const harness = await runBackgroundHandoff(
-      { type: "PING" },
-      undefined,
-      { manifestVersion: "1.4.0" },
-    );
-    harness.installedListener({ reason: "install" });
-    assert.deepEqual(JSON.parse(JSON.stringify(harness.createdTabs)), [
-      { url: "https://autolister.app/welcome" },
-    ]);
-  });
+test("fresh installs open a new listing directly in the most relevant supported market", async () => {
+  const tabs = [
+    { active: false, url: "https://www.vinted.be/items/new?draft=23" },
+    { active: true, url: "https://www.vinted.nl/items/37#photos" },
+  ];
+  for (const [options, host] of [
+    [{ tabs, timeZone: "Europe/London" }, "www.vinted.nl"],
+    [{ tabs: tabs.slice(0, 1), timeZone: "Europe/London" }, "www.vinted.be"],
+    [{ tabs: [
+      {url:"https://www.vinted.nl.example.com/"}, {url:"https://www.vinted.be:8443/"},
+      {url:"http://www.vinted.de/"}, {url:"https://fake.vinted.com/"}, {},
+    ], timeZone: "Europe/London", language: "fr-FR" }, "www.vinted.co.uk"],
+    [{ timeZone: "Europe/Brussels", language: "de-DE" }, "www.vinted.be"],
+    [{ timeZone: "Australia/Perth" }, "www.vinted.com.au"],
+    [{ timeZone: "America/New_York", language: "en-GB" }, "www.vinted.com"],
+    [{ language: "en-GB" }, "www.vinted.co.uk"],
+    [{ language: "en-AU" }, "www.vinted.com.au"],
+    [{ language: "fr-LU" }, "www.vinted.lu"],
+    [{ language: "da" }, "www.vinted.dk"],
+    [{ language: "ja-JP" }, "www.vinted.com"],
+    [{ onTabQuery() { throw new Error("tabs unavailable"); } }, "www.vinted.com"],
+  ]) {
+    const harness = await runBackgroundHandoff({ type: "PING" }, undefined, options);
+    await harness.installedListener({ reason: "install" });
+    assert.deepEqual(harness.createdTabs.map(tab => ({...tab})), [{ url: "https://" + host + "/items/new" }]);
+    assert.deepEqual(harness.removedTabs, []);
+  }
+});
 
-  await t.test("updates do not open a tab", async () => {
-    const harness = await runBackgroundHandoff(
-      { type: "PING" },
-      undefined,
-      { manifestVersion: "1.4.2" },
-    );
-    harness.installedListener({ reason: "update", previousVersion: "1.3.70" });
-    assert.deepEqual(JSON.parse(JSON.stringify(harness.createdTabs)), []);
+test("updates and browser restarts never query or open listing tabs", async () => {
+  let queries = 0;
+  const harness = await runBackgroundHandoff({ type: "PING" }, undefined, {
+    onTabQuery() { queries++; },
   });
+  for (const reason of ["update", "chrome_update", "shared_module_update"])
+    await harness.installedListener({ reason, previousVersion: "1.3.70" });
+  assert.equal(queries, 0);
+  assert.deepEqual(harness.createdTabs, []);
 });
 
 async function runBackgroundMessage(message, options = {}) {
@@ -1211,6 +1245,12 @@ test("listing photo bridge binds the owner and cannot proxy arbitrary endpoints"
  assert.equal((await send({type:"LISTING_PHOTO_REQUEST",expectedUserId:"owner",id:"../../other",method:"GET"})).ok,false);
  const result=await send({type:"LISTING_PHOTO_REQUEST",expectedUserId:"owner",id,method:"GET"});
  assert.equal(result.ok,true);assert.equal(calls.filter(c=>c.url.includes("/api/listing-model-photos?id="+id)).length,1);
+ const create=await send({type:"LISTING_PHOTO_REQUEST",expectedUserId:"owner",method:"POST",
+   action:"create",sources:["https://images1.vinted.net/fixture.jpg"],sourceKey:"fixture"});
+ assert.equal(create.ok,true);
+ const posted=calls.find(c=>c.url.endsWith("/api/listing-model-photos") && c.init.method==="POST");
+ assert.equal(posted.init.headers["X-Autolister-Photo-Mode"],"single-v1");
+ assert.equal(posted.init.headers["X-Autolister-Client"],"extension");
 });
 
 test("model bridge discards a response after the account changes in flight", async () => {
@@ -1269,4 +1309,189 @@ test("a genuinely rejected refresh token can be replaced by a fresh sign-in", as
   const response = await new Promise(resolve => harness.internalListener({ type: "VERIFY_EMAIL_OTP", email: "seller@example.com", token: "123456" }, {}, resolve));
   assert.equal(response?.ok, true);
   assert.equal(harness.storageData.supabaseSession.refresh_token, "otp-refresh");
+});
+
+const draftUrl = "https://www.vinted.co.uk/items/new?from=button#photos";
+const draftSender = {
+  id: "test-extension-id", frameId: 0, url: draftUrl, origin: "https://www.vinted.co.uk",
+  tab: { id: 33, url: draftUrl },
+};
+const draftPhoto = Buffer.from([255,216,255,224,1,2,3,4,5,6,255,217]).toString("base64");
+const draftRequest = { type: "CREATE_FIRST_DRAFT", photos: [draftPhoto], language: "en" };
+const receipt = "9d872ff5-a03c-4819-b0a2-7582e3b5acb9";
+const firstResult = { receipt, title: "Jacket", description: "A black jacket.", front: draftPhoto };
+const createDraft = (h, sender = draftSender, message = draftRequest) =>
+  new Promise(resolve => h.internalListener(message, sender, resolve));
+const firstHarness = (fetch, initialStorage = {}) => runBackgroundHandoff({ type: "PING" }, undefined, {
+  fetch, initialStorage, runScheduledTimers: false,
+});
+
+test("guest listing accepts one real sender at a time and stores only a receipt", async () => {
+  const calls = [];
+  let release;
+  const h = await firstHarness((url, options) => {
+    calls.push({url, options});
+    return new Promise(resolve => { release = resolve; });
+  });
+  const result = createDraft(h);
+  assert.deepEqual({...await createDraft(h, { ...draftSender, tab: { id: 44, url: draftUrl } })}, {ok:false,status:429});
+  await settleAcquisition();
+  assert.equal(calls.length, 1);
+  const {url, options} = calls[0];
+  assert.equal(url, "https://autolister.app/api/first-draft");
+  assert.equal(options.credentials, "omit");
+  assert.equal(options.redirect, "error");
+  assert.equal(options.headers.Authorization, undefined);
+  assert.deepEqual(JSON.parse(options.body), {photos:[draftPhoto], language:"en"});
+  release(new Response(" " + JSON.stringify(firstResult)));
+  assert.deepEqual({...await result}, {ok:true, title:firstResult.title, description:firstResult.description, front:draftPhoto});
+  assert.deepEqual({...h.storageData.firstDraftReceipt}, {receipt});
+  assert.deepEqual({...await createDraft(h)}, {ok:false,status:429,used:true});
+  assert.equal(calls.length, 1);
+});
+
+test("guest draft forwards only primitive listing preferences, including opt-outs", async () => {
+  const preferences = {
+    titleLanguage: "fr", useEmojis: false, useHashtags: true, useBulletPoints: false,
+    descriptionLength: "short", includeFront: false,
+  };
+  let body;
+  const h = await firstHarness((url, options) => {
+    body = JSON.parse(options.body);
+    return Response.json(firstResult);
+  });
+  const result = await createDraft(h, draftSender, { ...draftRequest, preferences: {
+    ...preferences, extra: "private", receipt, includeBack: true,
+  } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(body.preferences, preferences);
+});
+
+test("the guest tour requires a signed-out top-level listing and shares one lease across tabs", async () => {
+  const message = { type: "CLAIM_LISTING_TOUR", expectedUserId: "guest" };
+  const h = await firstHarness();
+  for (const sender of [{...draftSender, frameId: 1}, {...draftSender, url: "invalid"}, {...draftSender, url:"https://www.vinted.co.uk/"}])
+    assert.equal((await createDraft(h, sender, message)).claimed, false);
+  h.storageData.supabaseSession = signedInSession;
+  assert.equal((await createDraft(h, draftSender, message)).claimed, false);
+  assert.equal((await createDraft(h, draftSender, {...message, expectedUserId: signedInSession.user.id})).claimed, true);
+  delete h.storageData.supabaseSession;
+  h.storageData["listingTourV1:guest"] = true;
+  assert.equal((await createDraft(h, draftSender, message)).claimed, false);
+  delete h.storageData["listingTourV1:guest"];
+  const results = await Promise.all([draftSender, {...draftSender, tab:{id:99, url:draftUrl}}]
+    .map(sender => createDraft(h, sender, message)));
+  assert.deepEqual(results.map(result => result.claimed), [true, false]);
+});
+
+test("guest listing rejects untrusted routes, frames, other extensions, bad photos and signed-in users", async () => {
+  const calls = [];
+  const h = await firstHarness(url => {calls.push(url);return Response.json(firstResult);});
+  for (const sender of [
+    {...draftSender, frameId:1}, {...draftSender, id:"someone-else"}, {...draftSender, tab:undefined},
+    {...draftSender, url:"https://www.vinted.co.uk/items/1/edit"},
+    {...draftSender, tab:{id:34,url:"https://www.vinted.co.uk/items/1/edit"}},
+    {...draftSender, origin:"https://autolister.app"},
+    {...draftSender, origin:undefined, url:"https://www.vinted.co.uk.example.org/items/new",
+      tab:{id:35,url:"https://www.vinted.co.uk.example.org/items/new"}},
+  ]) assert.equal((await createDraft(h, sender)).status, 503);
+  for (const photos of [["data:image/jpeg;base64,"+draftPhoto], [], Array(11).fill(draftPhoto), ["https://example.org"]])
+    assert.equal((await createDraft(h, draftSender, {...draftRequest, photos})).status, 503);
+  h.storageData.supabaseSession = signedInSession;
+  assert.equal((await createDraft(h)).status, 401);
+  assert.equal(calls.length, 0);
+});
+
+test("failed guest generation stays retryable and never returns raw service errors", async () => {
+  const responses = [
+    new Response("private failure", {status:503}),
+    Response.json({signIn:true,status:503}),
+    Response.json({signIn:true},{status:429}),
+    Response.json({signIn:true,used:true},{status:429}),
+    Response.json({...firstResult, front:"untrusted"}),
+  ];
+  const h = await firstHarness(() => responses.shift());
+  for (const status of [503,503,429]) {
+    assert.deepEqual({...await createDraft(h)}, {ok:false,status});
+    assert.equal(h.storageData.firstDraftReceipt, undefined);
+  }
+  assert.deepEqual({...await createDraft(h)}, {ok:false,status:429,used:true});
+  assert.equal(h.storageData.firstDraftReceipt, undefined);
+  assert.deepEqual({...await createDraft(h)}, {ok:true,title:firstResult.title,description:firstResult.description});
+});
+
+test("guest receipt binds on login, coalesces retries and never migrates to another user", async () => {
+  const claims = [];
+  let release;
+  const h = await firstHarness((url, options) => {
+    claims.push({url,options});
+    return new Promise(resolve => {release=resolve;});
+  }, {firstDraftReceipt:{receipt}});
+  h.emitAuthState("SIGNED_IN", signedInSession);
+  await settleAcquisition();
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].options.headers.Authorization, "Bearer buyer-access");
+  assert.deepEqual(JSON.parse(claims[0].options.body), {receipt});
+  assert.deepEqual({...h.storageData.firstDraftReceipt}, {receipt,owner:"buyer-1"});
+  release(new Response("", {status:503}));
+  await settleAcquisition();
+  h.emitAuthState("SIGNED_IN", {...signedInSession,access_token:"other-access",user:{id:"other"}});
+  await settleAcquisition();
+  assert.equal(claims.length, 1);
+  h.storageData.supabaseSession = signedInSession;
+  const auth = {authContext:{entryPoint:"generate",operationId:"draft-generate"}};
+  const credentials = Promise.all([accessReply(h, auth),accessReply(h, auth)]);
+  await settleAcquisition();
+  assert.equal(claims.length, 2);
+  release(Response.json({claimed:true}));
+  for (const session of await credentials) assert.equal(session.access_token, signedInSession.access_token);
+  assert.deepEqual({...h.storageData.firstDraftReceipt}, {settled:true});
+  await accessReply(h, auth);
+  assert.equal(claims.length, 2);
+});
+
+test("a sign-in during guest generation cannot acquire a late draft or its debit", async () => {
+  let release;
+  const h = await firstHarness(() => new Promise(resolve => {release=resolve;}));
+  const result = createDraft(h);
+  await settleAcquisition();
+  h.emitAuthState("SIGNED_IN", signedInSession);
+  await settleAcquisition();
+  release(Response.json(firstResult));
+  assert.deepEqual({...await result},{ok:false,status:401});
+  assert.deepEqual({...h.storageData.firstDraftReceipt}, {settled:true});
+});
+
+test("a callback account switch cannot send a guest receipt to the replacement account", async () => {
+  const calls = [];
+  const h = await firstHarness((url, options) => {
+    calls.push(options.headers.Authorization);
+    return Response.json({claimed:true});
+  }, {firstDraftReceipt:{receipt}});
+  h.changeSession(signedInSession);
+  h.changeSession({...signedInSession,user:{id:"different-user"},access_token:"other"});
+  await settleAcquisition();
+  assert.deepEqual(calls, []);
+  assert.equal(h.storageData.firstDraftReceipt.owner, signedInSession.user.id);
+  h.changeSession(signedInSession);
+  await settleAcquisition();
+  assert.deepEqual(calls, ["Bearer buyer-access"]);
+});
+
+test("guest claim retries 401 once and returns only the renewed token to Generate", async () => {
+  const calls = [];
+  const h = await runBackgroundHandoff({type:"PING"}, undefined, {
+    runScheduledTimers:false,
+    initialStorage:{firstDraftReceipt:{receipt}},
+    refreshSession: async () => ({data:{session:{...signedInSession,access_token:"renewed"}},error:null}),
+    fetch: async (url, options) => {
+      calls.push(options.headers.Authorization);
+      return calls.length === 1 ? new Response("",{status:401}) : Response.json({claimed:false});
+    },
+  });
+  h.storageData.supabaseSession = signedInSession;
+  const result = await accessReply(h, {expectedUserId:signedInSession.user.id});
+  assert.equal(result.access_token,"renewed");
+  assert.deepEqual(calls,["Bearer buyer-access","Bearer renewed"]);
+  assert.deepEqual({...h.storageData.firstDraftReceipt},{settled:true});
 });

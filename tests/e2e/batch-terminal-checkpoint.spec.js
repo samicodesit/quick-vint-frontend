@@ -158,8 +158,8 @@ test("an expired batch can reopen its missing controller and start a new batch f
     const restored = flow.context.pages().find(page => page !== work && !page.isClosed() && page.url().includes("/items/new"));
     await expect(restored.locator(".batch-title")).toHaveText("Batch expired");
     await restored.locator(".batch-recovery-discard").click();
-    await restored.locator(".quickvint-upload-choice-multiple").click();
     await expect(restored.locator(".batch-photo")).toHaveCount(2);
+    await expect(restored.locator("#quickvint-phone-modal, #quickvint-upload-choice-modal")).toHaveCount(0);
     await restored.locator(".batch-photo").nth(0).click();
     await restored.locator(".batch-photo").nth(1).click();
     await restored.locator(".batch-mark-group").click();

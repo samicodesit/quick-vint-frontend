@@ -33,6 +33,9 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
   const started = Date.now();
   const report = { started: new Date().toISOString(), origin: new URL(url).origin, posts: [], items: [] };
   const save = () => writeFileSync(output, JSON.stringify(report, null, 2));
+  const includeBack = process.env.AUTOLISTER_SELLER_BATCH_BACK === '1';
+  const views = includeBack ? 2 : 1;
+  report.includeBack = includeBack;
   const edits = process.env.AUTOLISTER_THREE_EDITS === '1';
   const phone = process.env.AUTOLISTER_PHONE_BATCH_17 === '1';
   if (phone && edits) throw Error('Choose a single batch scenario');
@@ -97,11 +100,13 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
   if (resume) {
     const saved = await worker.evaluate(async () => {
       const { quickvintBatchRecovery: r } = await chrome.storage.local.get("quickvintBatchRecovery");
-      return r && { id:r.batchId, completed:r.completedCount, total:r.groups.length, source:r.inputSource };
+      return r && { id:r.batchId, completed:r.completedCount, total:r.groups.length, source:r.inputSource, includeBack:r.includeBackPhoto === true };
     });
     if (!phone || saved?.id !== resume || saved.source !== 'phone' ||
         ![0,1,2].includes(saved.completed) || saved.total !== 3)
       throw Error('Expected the dedicated paused three-item phone batch');
+    if (saved.includeBack !== includeBack) throw Error('Back selection differs from the saved QA batch');
+    report.maxCredits = (sizes.length - saved.completed) * views;
     await modal.locator('.batch-recovery-resume').waitFor({timeout:15000});
     await modal.screenshot({path:join(folder, 'before-resume.png')});
     report.source = 'phone';
@@ -110,8 +115,7 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
     await modal.locator('.batch-recovery-resume').click();
     await modal.locator('.batch-recovery-resume').waitFor({state:'hidden',timeout:15000});
   } else {
-    await page.locator('#quickvint-phone-btn').click();
-    await page.locator('.quickvint-upload-choice-multiple').click();
+    await page.locator('#quickvint-batch-btn').click();
     if (phone) {
       await sendFromPhone(modal, files, browserOptions);
       report.source = 'phone';
@@ -146,11 +150,19 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
     } else {
       await group(1,[0,1,2,3]);
     }
-    report.groups = await cards.evaluateAll(rows=>rows.map(row=>parseInt(row.querySelector('.batch-item-count').textContent, 10)));
+    report.groups = await cards.evaluateAll(rows=>rows.map(row=>Number(row.querySelector('.batch-item-count').textContent.match(/\d+/)?.[0])));
     report.postsBeforeStart = report.posts.length;
     save();
     if (report.groups.join() !== sizes.join() || report.postsBeforeStart) throw Error('Check grouping and upload sequence');
-    console.log('Starting real batch',report.groups);
+    const back = modal.locator('#al-batch-back');
+    await back.waitFor({state:'visible', timeout:15000});
+    if (await back.isChecked()) throw Error('Back must be off by default');
+    if (includeBack) await back.check({timeout:5000});
+    report.maxCredits = sizes.length * views;
+    const estimate = await modal.locator('.batch-credit-total').innerText();
+    if (Number(estimate.match(/\d+/)?.[0]) !== report.maxCredits || await back.isChecked() !== includeBack)
+      throw Error('Unexpected batch credit estimate');
+    console.log('Starting real batch', report.groups, 'Maximum credits', report.maxCredits);
     await modal.locator('.batch-start').click();
   }
   await modal.locator('.batch-dismiss,.batch-recovery-resume').first().waitFor({ timeout: 300000 });
@@ -184,7 +196,7 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
       previews: await tab.locator('.mp-preview-panel img:visible').count() };
     report.items.push(item);
     save();
-    if (item.previews !== 2 || originals.length !== expected || originals.includes(null)) continue;
+    if (item.previews !== views || originals.length !== expected || originals.includes(null)) continue;
     await tab.bringToFront();
     const close = tab.locator('[data-testid="authenticity-modal--header-close-button"]');
     if (await close.isVisible()) await close.click();
@@ -194,7 +206,7 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
     }
     await tab.locator('.mp-preview-panel').screenshot({path:join(folder, 'model-' + report.items.length + '.png')});
     await tab.locator('.mp-preview-actions button:visible').click();
-    await grid.nth(expected+1).waitFor({timeout:45000});
+    await grid.nth(expected + views - 1).waitFor({timeout:45000});
     await tab.locator('.mp-preview-panel img').first().waitFor({state:'hidden',timeout:30000});
     const final = await sources();
     await Promise.all(receipts);
@@ -213,9 +225,9 @@ export async function checkSellerBatch(context, url, output, folder, browserOpti
     });
   }
   report.ok = report.items.length === report.groups.length && report.items.every((i,n) => i.receipts && i.title && i.description &&
-    i.acceptedOriginals === report.groups[n] && i.acceptedTotal === report.groups[n]+2 &&
-    i.final === report.groups[n]+2 && i.positions.every((p,j)=>p===j+3)) &&
-    report.posts.length === report.groups.reduce((sum,n)=>sum+n+2,0) && report.posts.every(s => s === 200);
+    i.acceptedOriginals === report.groups[n] && i.acceptedTotal === report.groups[n]+views &&
+    i.final === report.groups[n]+views && i.positions.every((p,j)=>p===j+1)) &&
+    report.posts.length === report.groups.reduce((sum,n)=>sum+n+views,0) && report.posts.every(s => s === 200);
   save();
   if (!report.ok) throw Error('Check live results for incomplete uploads, receipt capture or model images');
 }

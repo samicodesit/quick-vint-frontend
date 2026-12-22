@@ -12,15 +12,15 @@ document.addEventListener("DOMContentLoaded", () => {
   const SUPABASE_ANON_KEY =
     "sb_publishable_bMOM9asa8-6UQtk8g9ZHBg_-bSjuJDW";
   const TIER_LIMITS = {
-    free: { daily: 5, monthly: 5 },
-    starter: { daily: 10, monthly: 75 },
-    pro: { daily: 25, monthly: 250 },
+    free: { daily: 1, monthly: 1 },
+    starter: { daily:null,monthly:25 },
+    pro: { daily:null,monthly:250 },
     business: { daily: 60, monthly: 600 },
   };
-  const FREE_LIFETIME_LIMIT = 5;
+  const FREE_LIFETIME_LIMIT = 1;
   const CREDIT_PACK = {
-    credits: 20,
-    price: "€5.99",
+    credits: 10,
+    price: "€2.99",
   };
   const LOW_REMAINING_RATIO = 0.2;
   const OPEN_SETTINGS_ON_NEXT_POPUP_KEY = "quickvintOpenSettingsOnNextPopup";
@@ -51,13 +51,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const NEXT_TIER = {
     free: "starter",
     starter: "pro",
-    pro: "business",
+    pro: null,
     business: null,
   };
 
   const TIER_UPSELL_COPY = {
     starter: "Upgrade to Starter (€3.99/mo)",
-    pro: "Upgrade to Pro (€9.99/mo)",
+    pro: "Upgrade to Pro (€11.99/mo)",
     business: "Upgrade to Business (€19.99/mo)",
   };
 
@@ -594,7 +594,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function restoreUpgradeButtonContent() {
     if (!upgradeBtn) return;
     upgradeBtn.disabled = false;
-    upgradeBtn.innerHTML = `Upgrade to Starter (€3.99/mo)<span class="cta-subline">10/day · 75/month</span>`;
+    upgradeBtn.innerHTML = `Upgrade to Starter (€3.99/mo)<span class="cta-subline">25 credits/month</span>`;
   }
 
   function restoreCreditPackButtonContent() {
@@ -613,9 +613,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     const nextLimits = TIER_LIMITS[nextTier];
-    const dailyCopy =
-      nextLimits.daily === null ? "No daily cap" : `${nextLimits.daily}/day`;
-    paidUpgradeBtn.innerHTML = `${TIER_UPSELL_COPY[nextTier]}<span class="cta-subline">${dailyCopy} · ${nextLimits.monthly}/month</span>`;
+
+    paidUpgradeBtn.innerHTML = `${TIER_UPSELL_COPY[nextTier]}<span class="cta-subline">${nextLimits.monthly} credits/month</span>`;
   }
 
   function setCreditPackVisibility(show, label, options = {}) {
@@ -657,7 +656,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (dailyMeterLabel) dailyMeterLabel.textContent = "Free listings";
       if (monthlyMeterLabel) monthlyMeterLabel.textContent = "Extra credits";
     } else {
-      if (dailyMeterLabel) dailyMeterLabel.textContent = "Daily usage";
+      if (dailyMeterLabel) dailyMeterLabel.textContent = "Extra credits";
       if (monthlyMeterLabel) monthlyMeterLabel.textContent = "Monthly usage";
     }
 
@@ -811,12 +810,12 @@ document.addEventListener("DOMContentLoaded", () => {
         : 100;
     const monthlyPercent =
       monthlyTotal > 0 ? Math.min((monthlyUsed / monthlyTotal) * 100, 100) : 0;
-    if (dailyMeterLabel) dailyMeterLabel.textContent = "Daily usage";
+    if (dailyMeterLabel) dailyMeterLabel.textContent = hasDailyLimit?"Daily usage":"Extra credits";
     if (monthlyMeterLabel) monthlyMeterLabel.textContent = "Monthly usage";
     if (dailyCallsUsed)
       dailyCallsUsed.textContent = hasDailyLimit
         ? `${displayDailyUsed} / ${dailyTotal}`
-        : "Unlimited";
+        : `${packCredits} available`;
     if (monthlyCallsUsed)
       monthlyCallsUsed.textContent = `${displayMonthlyUsed} / ${monthlyTotal}`;
     if (dailyProgressBar) dailyProgressBar.style.width = `${dailyPercent}%`;
@@ -896,6 +895,10 @@ document.addEventListener("DOMContentLoaded", () => {
       hasCredits && hasLowRemaining(packCredits, CREDIT_PACK.credits);
     const shouldShowTopUp = isNearLimit && (!hasCredits || isLowCreditBalance);
 
+    if (tier === "pro") {
+      setCreditPackVisibility(shouldShowTopUp);
+      return;
+    }
     if (tier === "business") {
       if (shouldShowTopUp && usageLimitNote) {
         usageLimitNote.textContent =
@@ -915,11 +918,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (isNearLimit && nextTier) {
       const nextLimits = TIER_LIMITS[nextTier];
-      const dailyCopy =
-        nextLimits.daily === null ? "no daily cap" : `${nextLimits.daily}/day`;
+
       if (usageLimitNote) {
         const legacyCopy = isLegacy ? " Your current legacy limits stay while this subscription remains active." : "";
-        usageLimitNote.textContent = `${TIER_DISPLAY_NAMES[nextTier].replace(" Plan", "")}: ${dailyCopy} · ${nextLimits.monthly}/month.${legacyCopy}`;
+        usageLimitNote.textContent = `${TIER_DISPLAY_NAMES[nextTier].replace(" Plan", "")}: ${nextLimits.monthly} credits/month.${legacyCopy}`;
         usageLimitNote.style.display = "block";
       }
       setPaidUpgradeButton(tier);
@@ -1187,7 +1189,7 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email: checkoutState.email,
-          tier: "starter",
+          tier: "starter",catalog:"seller_v2",interval:"monthly",
           source: "extension_popup",
         }),
       });

@@ -1,3 +1,4 @@
+const { closeInstallTab } = require("./isolated-install");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -264,6 +265,7 @@ for (const mode of [
       });
       let [worker] = context.serviceWorkers();
       if (!worker) worker = await context.waitForEvent("serviceworker");
+      await closeInstallTab(worker);
       await context.route("https://autolister.app/**", async (route) => {
         const u = new URL(route.request().url());
         if (u.pathname === "/api/generate")

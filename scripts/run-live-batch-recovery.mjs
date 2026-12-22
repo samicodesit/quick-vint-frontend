@@ -310,8 +310,7 @@ async function openRealCreatePage() {
 }
 
 async function prepareTwoItemBatch(page) {
-  await page.locator("#quickvint-phone-btn").click();
-  await page.locator(".quickvint-upload-choice-multiple").click();
+  await page.locator("#quickvint-batch-btn").click();
   const modal = page.locator("#quickvint-batch-modal");
   await modal.locator(".batch-computer-files-input").setInputFiles([imageOne, imageTwo]);
   await modal.locator(".batch-gallery .batch-photo").nth(1).waitFor({ timeout: 60000 });
@@ -395,8 +394,7 @@ try {
     const batch = process.env.AUTOLISTER_PHOTO_ACTIONS_BATCH === "1";
     let page = source;
     if (batch) {
-      await source.locator("#quickvint-phone-btn").click();
-      await source.locator(".quickvint-upload-choice-multiple").click();
+      await source.locator("#quickvint-batch-btn").click();
       const modal = source.locator("#quickvint-batch-modal");
       await modal.locator(".batch-computer-files-input").setInputFiles([imageOne, imageTwo]);
       await modal.locator(".batch-photo").nth(1).waitFor({timeout:30000});
