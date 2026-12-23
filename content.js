@@ -1441,6 +1441,7 @@
     secondaryActionText,
     secondaryActionUrl,
     savedItems = 0,
+    previewRevision = null,
     remainingCredits = 0,
     resumeBatchId = null,
     verification = null,
@@ -1639,6 +1640,7 @@
       <button class="toast-close paywall-close" aria-label="${escapeHtml(billingCopy.closePaywall)}">×</button>
     `;
     let checkoutField, checkoutError, topUpWindow, fieldReady = false;
+    const checkoutNonce = memberSubscription ? crypto.randomUUID() : null;
     function checkoutNotice(text, invalid = false) {
       checkoutError.textContent = text;
       checkoutError.hidden = !text;
@@ -1649,6 +1651,8 @@
       if (!checkoutField || event.source !== checkoutField.contentWindow ||
           event.origin !== chrome.runtime.getURL("").slice(0,-1)) return;
       if (event.data?.type === "AL_CHECKOUT_ESCAPE") closeBtn?.click();
+      if (event.data?.type === "AL_CHECKOUT_NOTICE" && pendingGuestSubscription?.field === checkoutField &&
+          typeof event.data.error === "string") checkoutNotice(event.data.error.slice(0,200));
       if (event.data?.type !== "AL_CHECKOUT_VALIDITY") return;
       fieldReady = event.data.valid === true;
       if (fieldReady && !checkoutError.hidden) {
@@ -1705,6 +1709,7 @@
       window.removeEventListener("scroll", onReposition, true);
       window.removeEventListener("message", fieldMessage);
       if (pendingGuestSubscription?.field === checkoutField) pendingGuestSubscription = null;
+      if (checkoutNonce) void sendMessage({type:"GUEST_CHECKOUT_FRAME",nonce:checkoutNonce,close:true});
       checkoutField?.remove();
       if (activeFloatingPromptType === "paywall") {
         activeFloatingPromptType = null;
@@ -1780,6 +1785,15 @@
         const product = openCheckout.pendingPackId || openCheckout.pendingTier;
         Array.from(toast.querySelectorAll(".al-row")).find(row => row.value === product)?.click();
       }
+      if (memberSubscription || openCheckout?.verifiedOwner) {
+        const submit = toast.querySelector(".seller-submit");
+        const pay = submit.onclick;
+        // Even a real login only restores the selection. Require a separate
+        // seller action before opening hosted payment.
+        submit.onclick = event => {
+          if (event.isTrusted && event.detail < 2 && !submit.disabled && !submit.hidden) return pay(event);
+        };
+      }
       if (guestCheckout) {
         checkoutField = document.createElement("iframe");
         checkoutField.className = "al-checkout-field";
@@ -1797,38 +1811,37 @@
         toast.querySelector(".seller-submit").before(fieldHost);
         if (memberSubscription) {
           const submit = toast.querySelector(".seller-submit");
-          const account = toast.querySelector(".al-existing-account");
-          const details = toast.querySelector(".al-benefits");
-          // Keep the protected frame mounted. Both views size the same grid
-          // cell, including longer translations, without sharing focus.
-          const slot = document.createElement("div");
-          slot.className = "al-checkout-slot";
-          fieldHost.before(slot);
-          slot.append(details, fieldHost);
-          details.style.visibility = "hidden";
+          // Keep the same protected document mounted across all three tabs.
+          // The frame owns both credential inputs and both auth buttons.
+          const sendMode = () => checkoutField.contentWindow?.postMessage({
+            type:"AL_CHECKOUT_MODE", nonce:checkoutNonce, subscription:submit.hidden,
+          },chrome.runtime.getURL("").slice(0,-1));
+          checkoutField.addEventListener("load", sendMode);
+          let registration;
           toast.querySelector(".al-offer").addEventListener("seller-selection", event => {
-            const subscription = event.detail?.mode !== "once";
-            fieldHost.style.visibility = subscription ? "hidden" : "";
-            fieldHost.inert = subscription;
-            details.style.visibility = subscription ? "" : "hidden";
-            account.style.visibility = subscription ? "hidden" : "";
-            checkoutNotice("");
-            pendingGuestSubscription = null;
-            if (subscription) {
-              delete submit.dataset.duplicate;
-              submit.disabled = false;
-              submit.textContent = checkoutText("Sign in");
-              submit.setAttribute("aria-label", submit.textContent);
-            }
+            const {id,mode} = event.detail || {};
+            const subscription = ["monthly","annual"].includes(mode) && ["starter","pro"].includes(id);
+            const blocked = subscription && pendingCheckout;
+            checkoutNotice(blocked ? checkoutText("Finish your open checkout first.") : "");
+            submit.hidden = subscription;
+            fieldHost.classList.toggle("al-checkout-auth",subscription);
+            fieldHost.inert = blocked;
+            pendingGuestSubscription = subscription && !blocked ? {
+              field:checkoutField, path:location.pathname, expires:Date.now()+15*60*1000,
+              pendingTier:id, pendingInterval:mode, savedItems, previewRevision,
+            } : null;
+            if (pendingGuestSubscription && !registration)
+              registration = sendMessage({type:"GUEST_CHECKOUT_FRAME", nonce:checkoutNonce});
+            sendMode();
           });
         }
       }
-      if (guestCheckout || topUp) {
+      if (guestCheckout || topUp || openCheckout?.verifiedOwner) {
         checkoutError = document.createElement("div");
         checkoutError.setAttribute("role","alert");
         checkoutError.className = "al-checkout-error";
         checkoutError.hidden = true;
-        if (!memberSubscription) toast.querySelector(".al-benefits")?.remove();
+        if (guestCheckout || topUp) toast.querySelector(".al-benefits")?.remove();
         toast.querySelector(".seller-submit").before(checkoutError);
         onReposition();
       }
@@ -1869,25 +1882,15 @@
       }
 
 
-      if (memberSubscription && option.checkoutType === "subscription") {
-        if (pendingCheckout) {
-          checkoutNotice(checkoutText("Finish your open checkout first."));
-          return;
-        }
-        // Keep only the selected product. Signing in must never start a purchase.
-        pendingGuestSubscription = {
-          field:checkoutField, path:location.pathname, expires:Date.now()+10*60*1000,
-          pendingTier:option.tier, pendingInterval:option.interval,
-        };
-        if (!await openSignInPopup("signed_out_cta")) pendingGuestSubscription = null;
-        return;
-      }
+      if (memberSubscription && option.checkoutType === "subscription") return;
+      if (openCheckout?.verifiedOwner &&
+          (pricingOwner !== openCheckout.verifiedOwner || pricingOwner !== batchAuthUserId)) return;
       const invalidEmail = checkoutText("Enter a valid email address.");
       if (guestCheckout && !fieldReady && !pendingCheckout) {
         checkoutNotice(invalidEmail, true);
         return;
       }
-      if (topUp && topUpWindow && !topUpWindow.popup.closed) {
+      if ((topUp || openCheckout?.verifiedOwner) && topUpWindow && !topUpWindow.popup.closed) {
         if (topUpWindow.selection !== JSON.stringify(option)) {
           checkoutNotice(checkoutText("Finish your open checkout first."));
           return;
@@ -1961,7 +1964,12 @@
           }
           watchGuestCheckout();
         } else {
-          checkoutUrl = await createCheckoutForPaywall(option, "extension_paywall", null, pricingOwner || null, resumeBatchId);
+          checkoutUrl = await createCheckoutForPaywall(option, "extension_paywall", null, pricingOwner || null,
+            resumeBatchId, openCheckout?.verifiedOwner && openCheckout.previewRevision);
+          if (openCheckout?.verifiedOwner && checkoutWindow) {
+            topUpWindow = { popup:checkoutWindow, selection:JSON.stringify(option) };
+            checkoutNotice("");
+          }
         }
         if (rescueOfferCopyKey) {
           limitOfferPaywallCheckoutStarted = true;
@@ -2434,10 +2442,11 @@
     });
   }
 
-  async function createCheckoutForPaywall(option, source = "extension_paywall", offerToken, expectedAccountId, resumeBatchId) {
+  async function createCheckoutForPaywall(option, source = "extension_paywall", offerToken, expectedAccountId, resumeBatchId, previewRevision) {
     const response = await sendMessage({
       type: "CREATE_CHECKOUT",
       ...(resumeBatchId ? {resumeBatchId} : {}),
+      ...(previewRevision ? {previewRevision} : {}),
       checkoutType: option.checkoutType,
       tier: option.tier,
       source,
@@ -4609,7 +4618,9 @@
           choice.expires > Date.now() && !changes.supabaseSession.newValue.user?.is_anonymous;
         document.querySelector("#quickvint-toast .paywall-close")?.click();
         if (showSelection) void showLimitPaywall({
-          limitCode:"free_lifetime_limit", currentTier:"free", openCheckout:choice,
+          limitCode:choice.savedItems ? "paid_batch_required" : "free_lifetime_limit",
+          currentTier:"free", savedItems:choice.savedItems,
+          openCheckout:{ ...choice, verifiedOwner:nextUserId },
         });
       }
       if (guestIntent && isAuthenticated && !guestIntent.owner) {
@@ -4797,7 +4808,8 @@
       return false;
     }
     if (message?.type === "BATCH_CHECKOUT_RETURN") {
-      continuePaidBatch(message).then(ok => sendResponse({ok}), () => sendResponse({ok:false}));
+      const resume = message.previewRevision ? continueVerifiedPreview : continuePaidBatch;
+      resume(message).then(ok => sendResponse({ok}), () => sendResponse({ok:false}));
       return true;
     }
     if (message?.type === "CHECKOUT_FULFILLED") {
@@ -10128,13 +10140,12 @@
         overscroll-behavior: contain;
         box-shadow: 0 16px 52px #14271e29, 0 0 0 100vmax #14271e38;
       }
-      #quickvint-toast .al-checkout-slot {display:grid;align-items:center;min-width:0;}
-      #quickvint-toast .al-checkout-slot > * {grid-area:1/1;min-width:0;}
-      #quickvint-toast .al-checkout-slot .al-benefits {gap:5px;margin:0;}
-      #quickvint-toast .al-checkout-host {width:100%;height:66px;}
+      #quickvint-toast .al-checkout-host {width:100%;height:var(--field-height);--field-height:66px;}
+      #quickvint-toast .al-checkout-auth {height:calc(var(--field-height) + 62px);}
+      #quickvint-toast .al-offer .seller-submit[hidden] {display:none;}
       @media (max-width: 430px) {
         /* Reserve a second line for longer receipt and recovery labels. */
-        #quickvint-toast .al-checkout-host {height:84px;}
+        #quickvint-toast .al-checkout-host {--field-height:84px;}
       }
       #quickvint-toast .al-offer .al-buy[data-duplicate=true] {cursor:not-allowed;}
       #quickvint-toast .al-checkout-error:not([hidden]) {color:#96341c;font-size:13px;line-height:1.35;margin-top:-7px;}
@@ -17681,7 +17692,7 @@
     }
   }
 
-  async function showGuestPlans(mode, remaining = 0) {
+  async function showGuestPlans(mode, remaining = 0, previewRevision = null) {
     if (await checkGuestCheckout() || !guestListing()) return;
     if (pendingGuestBatch) return showLimitPaywall({
       limitCode:"paid_batch_required", currentTier:"free",
@@ -17692,10 +17703,11 @@
       // A receipt without an advanced queue can mean the first draft was
       // interrupted after generation. Ask for review instead of repeating it.
       remaining = saved?.firstCompleted ? saved.groups?.length || 0 : 0;
+      if (remaining) previewRevision = saved.revision;
     }
     if (guestListing()) return showLimitPaywall({
       limitCode:mode === "batch" ? "paid_batch_required" : "free_lifetime_limit",
-      currentTier:"free", savedItems:remaining,
+      currentTier:"free", savedItems:remaining, previewRevision,
     });
   }
 
@@ -18103,16 +18115,18 @@
         return;
       }
       let remaining = groups.length;
+      let advancedRevision = null;
       if (result.ok) {
         const advanced = await sendMessage({type:"BATCH_PREVIEW_ADVANCE",ownerId:null,revision:saved.revision});
         if (!current()) return;
         if (!advanced?.ok) throw Error();
         remaining = advanced.remaining;
+        advancedRevision = advanced.revision;
         firstBatchDraft = inCurrentForm && remaining
           ? {revision:advanced.revision, photos:originalPhotoRevision} : null;
       }
       closeBatchModal({cleanup:true});
-      if (remaining) await showGuestPlans("batch", result.ok ? remaining : 0);
+      if (remaining) await showGuestPlans("batch", result.ok ? remaining : 0, advancedRevision);
     } catch {
       if (current()) showToast(batchLocale() === "en" ? "Could not prepare this batch. Check the photos and try again." : listingText("Try again"), "error");
     } finally {
@@ -18911,6 +18925,20 @@
       restore();
       actions.forEach((action, index) => { action.disabled = previous[index]; });
     };
+  }
+
+  async function continueVerifiedPreview(message) {
+    const current = () => message.origin === location.origin && /^\/items\/new\/?$/.test(location.pathname) &&
+      isAuthenticated && batchAuthUserId === message.ownerId && !isBusy && !document.getElementById(BATCH_MODAL_ID);
+    if (!current()) return false;
+    const capacity = await fetchBatchGenerationCapacity();
+    if (!current() || !capacity.allowed || capacity.requiresPaidBatch || !(capacity.available > 0)) return false;
+    const saved = await sendMessage({type:"BATCH_PREVIEW_LOAD", ownerId:message.ownerId, revision:message.previewRevision});
+    if (!current() || !saved?.firstCompleted || !saved.groups?.length ||
+        saved.ownerId !== message.ownerId || saved.revision !== message.previewRevision) return false;
+    document.querySelector("#quickvint-toast.paywall .paywall-close")?.click();
+    void openGroupedPreview(saved, capacity, true);
+    return true;
   }
 
   async function continuePaidBatch(message) {

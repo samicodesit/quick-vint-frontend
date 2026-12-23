@@ -64,6 +64,11 @@ function harness(responses = []) {
     supabase: { createClient(url, key, options) {
       state.options = options.auth;
       return {auth:{
+        async verifyOtp(input) {
+          state.otp = input;
+          if (state.onVerify) state.onVerify();
+          return {data:{session:state.verified}};
+        },
         async signInAnonymously(input) {
           const proof = require("node:crypto").createHash("sha256").update(saved.autolisterGuestCheckout.deviceKey).digest("hex");
           assert.equal(input.options.data.pack_proof, proof);
@@ -75,9 +80,10 @@ function harness(responses = []) {
       }};
     } },
     setStoredSession: async (session, options) => {
-      assert.equal(options.activateGuest, true);
+      if (session.user.is_anonymous) assert.equal(options.activateGuest, true);
       state.auth = session;
     },
+    trackAuthHandoffSuccess:async () => {},
     getStoredSession: async () => state.auth,
     ensureValidToken: async (_, settings) => settings.forceRefresh ? { ...state.auth, access_token: "renewed" } : state.auth,
     async fetch(endpoint, options) {
@@ -323,6 +329,98 @@ test("guest checkout accepts only supported products on a guest top-level listin
   h.state.auth = signedIn;
   assert.equal((await h.call(start)).ok, false);
   assert.equal(h.requests.length, 0);
+});
+
+const register={type:"GUEST_CHECKOUT_FRAME",nonce:batchId};
+const sendCode={type:"GUEST_CHECKOUT_EMAIL",nonce:batchId,email};
+const verifyCode={type:"GUEST_CHECKOUT_CODE",nonce:batchId,email,token:"123456"};
+const verified={...signedIn,user:{id:"buyer",email,email_confirmed_at:"2026-01-02"},refresh_token:"fixture-only"};
+
+test("only the bound checkout frame may send a code and verify it once without initiating payment",async()=>{
+  const h=harness([{}]);
+  assert.equal((await h.call(sendCode,fieldSender)).ok,false);
+  assert.equal((await h.call(register,fieldSender)).ok,false);
+  assert.equal((await h.call(register)).ok,true);
+  assert.equal((await h.call(sendCode)).ok,false);
+  assert.equal((await h.call({...sendCode,nonce:"revision"},fieldSender)).ok,false);
+  assert.equal((await h.call({...sendCode,email:"other@example.invalid"},fieldSender)).ok,false);
+  assert.equal(h.requests.length,0);
+  const attempts=await Promise.all([h.call(sendCode,fieldSender),h.call(sendCode,fieldSender)]);
+  assert.equal(attempts[0].ok,true);
+  assert.equal(attempts[1].error,"cooldown");
+  assert.equal(h.requests[0].endpoint,"https://unit.invalid/api/auth/magic-link");
+  assert.deepEqual(h.requests[0].body,{email});
+  assert.equal((await h.call(verifyCode,{...fieldSender,documentId:"other"})).ok,false);
+  assert.equal((await h.call({...verifyCode,token:"1234"},fieldSender)).ok,false);
+  assert.equal(h.state.otp,undefined);
+  h.state.verified=verified;
+  assert.deepEqual({...await h.call(verifyCode,fieldSender)},{ok:true});
+  assert.equal(h.state.auth.user.id,"buyer");
+  assert.equal(h.state.options.persistSession,false);
+  assert.equal(h.requests.length,1);
+  assert.equal((await h.call(verifyCode,fieldSender)).ok,false);
+});
+
+test("checkout verification fails closed on wrong identity, another sign-in, or a pending pack",async()=>{
+  for (const failure of ["pending","closed","mismatch","unverified","race","navigation"]) {
+    const h=harness([{}]);
+    await h.call(register);
+    await h.call(sendCode,fieldSender);
+    h.state.verified=structuredClone(verified);
+    if (failure==="pending") h.saved.autolisterGuestCheckout=checkout;
+    if (failure==="closed") await h.call({...register,close:true});
+    if (failure==="mismatch") h.state.verified.user.email="other@example.invalid";
+    if (failure==="unverified") delete h.state.verified.user.email_confirmed_at;
+    if (failure==="race") h.state.onVerify=()=>{ h.state.auth=guest; };
+    if (failure==="navigation") h.navigate();
+    assert.equal((await h.call(verifyCode,fieldSender)).ok,false,failure);
+    assert.equal(h.state.auth,failure==="race" ? guest : undefined);
+  }
+});
+
+test("verified batch handoff requires the exact fulfilled purchase, owner and preview, and consumes it once",async()=>{
+  const saved={}, actions=[];
+  const customer={id:checkout.sessionId,customer_email:email};
+  const receipt={valid:true,fulfilled:true,session:customer};
+  let payment=receipt;
+  const tab={id:8,url};
+  const checkoutSender={frameId:0,tab:{id:99},url:"https://autolister.app/success?session_id="+checkout.sessionId};
+  const api=vm.runInNewContext([
+    script.slice(script.indexOf("async function rememberBatchCheckout"),script.indexOf("async function notifyVintedTabsCheckoutFulfilled")),
+    "({rememberBatchCheckout,returnToMemberBatch})",
+  ].join("\n"),{
+    API_BASE:"https://unit.invalid", BATCH_CHECKOUT_KEY:"pending", AbortSignal,URL,
+    chrome:{storage:{session:{
+      async set(value){Object.assign(saved,value);}, async get(){return saved;},async remove(key){delete saved[key];},
+    }}},
+    getTabIfPresent:async()=>tab, activateTab:async()=>tab, isBatchCreateTab:t=>t.url===url,
+    firstDraftSender:s=>s===sender,validReceipt:r=>r===batchId,
+    batchPreviewRequest:async()=>({firstCompleted:true,revision:batchId,ownerId:"buyer"}),
+    getStoredSession:async()=>verified, normalizeEmail:value=>value?.toLowerCase(),
+    getBatchCapacity:async()=>({capacity:{allowed:true,available:25}}),
+    fetch:async endpoint=>{
+      assert.equal(endpoint,"https://unit.invalid/api/stripe/verify-session?session_id="+checkout.sessionId);
+      return Response.json(payment);
+    },
+    sendTabMessage:async(id,message)=>{actions.push({id,message});return {ok:true};},
+  });
+  await api.rememberBatchCheckout({previewRevision:batchId,expectedAccountId:"other"},sender,checkout.url);
+  assert.equal(saved.pending,undefined);
+  await api.rememberBatchCheckout({previewRevision:batchId,expectedAccountId:"buyer"},sender,checkout.url);
+  assert.equal(saved.pending.previewRevision,batchId);
+  for (const patch of [{valid:false},{fulfilled:false},{guest_checkout:true},
+    {session:{...customer,id:"other"}},{session:{...customer,customer_email:"other@example.invalid"}}]) {
+    payment={...receipt,...patch};
+    assert.equal(await api.returnToMemberBatch(checkoutSender),false);
+  }
+  assert.equal(actions.length,0);
+  payment=receipt;
+  assert.equal(await api.returnToMemberBatch(checkoutSender),true);
+  assert.equal(await api.returnToMemberBatch(checkoutSender),false);
+  assert.equal(actions.length,1);
+  assert.equal(actions[0].id,8);
+  assert.equal(actions[0].message.previewRevision,batchId);
+  assert.equal(actions[0].message.ownerId,"buyer");
 });
 
 test("private input accepts only its own extension frame, clears invalid values and navigation", async () => {

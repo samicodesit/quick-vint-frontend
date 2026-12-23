@@ -10,12 +10,29 @@
     input{display:block;margin:5px 0 0;width:100%;height:42px;border-radius:9px;border:1px solid #c9cac4;padding:0 12px;color:#151917;background:#fff;font:400 15px system-ui,sans-serif}
     input:focus{outline:none;border-color:#087352;box-shadow:inset 0 0 0 1px #087352}
     input[aria-invalid=true]{border-color:#a4331a}
+    [hidden]{display:none!important}
+    button{cursor:pointer;border:none;background:none;color:#116449;font:inherit;padding:0}
+    button:focus-visible{outline:2px solid #087352;outline-offset:-3px}
+    #change{float:right;padding-inline:5px}
+    #act{position:absolute;bottom:0;left:0;width:100%;height:48px;background:#111315;color:white;
+      border-radius:12px;font:650 15px system-ui,sans-serif}
+    #act:hover{background:#26292e}
+    #act:focus-visible{outline-color:white}
+    #act:disabled{opacity:.64;cursor:progress}
+    #otp{letter-spacing:.25em}
+    @media(max-width:345px){#change{font-size:12px}}
   </style>
 </head>
 <body>
   <label><span>Email for receipts and account recovery</span>
     <input type="email" placeholder="you@example.com" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="254" required>
   </label>
+  <div id="verify" hidden>
+    <button id="change" type="button"></button>
+    <label for="otp"></label>
+    <input id="otp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+  </div>
+  <button id="act" type="button" hidden></button>
   <script src="checkout-field.js"></script>
 </body>
 </html>

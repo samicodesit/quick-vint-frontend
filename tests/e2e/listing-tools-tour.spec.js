@@ -768,8 +768,8 @@ for (const mode of ["phone","batch","gen"]) test("spent guest sees plans before 
     for (const interval of ["monthly", "annual"]) {
       await plans.locator(".al-interval[value="+interval+"]").click();
       await expect(plans).toContainText("Starter");
-      await expect(plans.locator(".seller-submit")).toHaveAccessibleName("Sign in");
-      await expect(plans.locator(".al-checkout-host")).toBeHidden();
+      await expect(plans.locator(".seller-submit")).toBeHidden();
+      await expect(plans.frameLocator(".al-checkout-field").getByRole("button",{name:"Send code"})).toBeVisible();
       expect(await plans.evaluate(el => el.offsetHeight)).toBe(initialHeight);
     }
     await plans.locator(".al-interval[value=once]").click();
@@ -779,6 +779,64 @@ for (const mode of ["phone","batch","gen"]) test("spent guest sees plans before 
     await expect(p.getByTestId("title--input")).toHaveValue("My listing");
     expect(f.events.some(e=>e.event.startsWith("signin_"))).toBe(false);
     expect(f.requests).toHaveLength(0);
+  } finally {await f.close();}
+});
+
+test("guest verifies an email inline and explicitly pays for the chosen annual plan", async () => {
+  const f = await openBatchJourney({session:{}});
+  try {
+    const p=f.controller;
+    await p.setViewportSize({width:1366,height:768});
+    const email="seller@example.invalid", token="123456";
+    const user={id:"checkout-user",email,email_confirmed_at:new Date().toISOString()};
+    const requests=[], checkouts=[];
+    await f.context.route("https://autolister.app/api/auth/magic-link", route=>{
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({json:{ok:true}});
+    });
+    await f.context.route("https://jqloiovdwjaornnfvmyu.supabase.co/auth/v1/verify**", route=>{
+      expect(route.request().postDataJSON()).toMatchObject({email,token,type:"email"});
+      const exp=Math.floor(Date.now()/1000)+3600;
+      const jwt=[{alg:"HS256",typ:"JWT"},{sub:user.id,exp}].map(s=>Buffer.from(JSON.stringify(s)).toString("base64url")).join(".");
+      return route.fulfill({json:{user,access_token:jwt+".local-signature",refresh_token:"fixture-only",expires_in:3600,token_type:"bearer"}});
+    });
+    await f.context.route("https://autolister.app/api/stripe/guest-checkout", route=>route.fulfill({json:{claimed:false}}));
+    await f.context.route("https://autolister.app/api/stripe/create-checkout",route=>{
+      checkouts.push(route.request().postDataJSON());
+      return route.fulfill({json:{url:"https://checkout.stripe.com/c/pay/cs_test_subscription"}});
+    });
+    await f.context.route("https://checkout.stripe.com/**",route=>route.fulfill({body:"Test checkout"}));
+    await f.worker.evaluate(()=>chrome.storage.local.set({firstDraftReceipt:{settled:true}}));
+    await expect(p.locator("#quickvint-gen-btn")).not.toContainText("Free draft");
+    await p.getByTestId("title--input").fill("My listing");
+    await p.locator("#quickvint-gen-btn").click();
+    const plans=p.locator("#quickvint-toast.paywall");
+    const annual=plans.locator(".al-interval[value=annual]");
+    await annual.click();
+    await plans.locator(".al-row[value=pro]").click();
+    const frame=plans.frameLocator(".al-checkout-field");
+    const send=frame.getByRole("button",{name:"Send code"});
+    await expect(send).toBeVisible();
+    await shot(p,"checkout-subscription-email");
+    await frame.getByRole("textbox").fill(email);
+    await send.evaluate(button=>button.click());
+    await send.click();
+    await expect(frame.locator("#otp")).toBeVisible();
+    expect(requests).toEqual([{email}]);
+    await shot(p,"checkout-subscription-code");
+    await frame.locator("#otp").fill(token);
+    await frame.getByRole("button",{name:"Verify code"}).click();
+    await expect(plans.locator(".al-checkout-field")).toHaveCount(0);
+    await expect(annual).toHaveAttribute("aria-pressed","true");
+    await expect(plans.locator(".al-row[value=pro]")).toHaveAttribute("aria-pressed","true");
+    await expect(p.getByTestId("title--input")).toHaveValue("My listing");
+    const pay=plans.locator(".seller-submit");
+    await pay.evaluate(button=>button.click());
+    await shot(p,"checkout-subscription-pay");
+    expect(checkouts).toHaveLength(0);
+    await Promise.all([p.waitForEvent("popup"),pay.click()]);
+    await expect.poll(()=>checkouts.length).toBe(1);
+    expect(checkouts[0]).toMatchObject({email,tier:"pro",interval:"annual",catalog:"seller_v2"});
   } finally {await f.close();}
 });
 

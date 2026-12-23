@@ -1166,6 +1166,8 @@ async function createCheckout(message = {}) {
       };
     }
 
+    if (message.expectedAccountId && (await getStoredSession())?.user?.id !== message.expectedAccountId)
+      return {ok:false,reason:"account_changed",error:"Account changed. Reopen pricing."};
     return { ok: true, url: payload.url };
   } catch (err) {
     console.error("[Background] Checkout exception:", err);
@@ -3296,6 +3298,18 @@ async function rememberBatchCheckout(message, sender, url) {
   const checkout = new URL(url);
   const sessionId = checkout.pathname.match(/^\/[cg]\/pay\/(cs_[a-zA-Z0-9_]+)\/?$/)?.[1];
   if (!sessionId || checkout.origin !== "https://checkout.stripe.com") return;
+  if (message.previewRevision) {
+    if (!firstDraftSender(sender) || !validReceipt(message.previewRevision) || !message.expectedAccountId) return;
+    const saved = await batchPreviewRequest({type:"BATCH_PREVIEW_LOAD", ownerId:message.expectedAccountId,
+      revision:message.previewRevision},sender);
+    if (!saved?.firstCompleted || saved.revision !== message.previewRevision || saved.ownerId !== message.expectedAccountId)
+      return;
+    await chrome.storage.session.set({[BATCH_CHECKOUT_KEY]:{
+      sessionId, previewRevision:message.previewRevision, ownerId:saved.ownerId, tabId:sender.tab.id,
+      origin:new URL(sender.url).origin, expires:Date.now()+30*60*1000,
+    }});
+    return;
+  }
   const job = await getStoredBatchRecovery();
   if (!job || job.batchId !== message.resumeBatchId ||
       job.sourceTabId !== sender.tab?.id || job.ownerId !== message.expectedAccountId ||
@@ -3304,6 +3318,22 @@ async function rememberBatchCheckout(message, sender, url) {
     sessionId, batchId:job.batchId, ownerId:job.ownerId, tabId:job.sourceTabId,
     updatedAt:job.updatedAt, origin:new URL(sender.url).origin, expires:Date.now()+30*60*1000,
   }});
+}
+
+// A signed-out batch has an ordered preview, not yet a running member job.
+// Only the specific fulfilled receipt can authorize that preview to start.
+async function confirmedPreviewPayment(pending) {
+  const session = await getStoredSession();
+  if (!session?.access_token || session.user?.id !== pending.ownerId || !session.user.email_confirmed_at ||
+      !session.user.email || !validReceipt(pending.previewRevision)) return false;
+  const response = await fetch(API_BASE + "/api/stripe/verify-session?session_id=" + encodeURIComponent(pending.sessionId), {
+    cache:"no-store", credentials:"omit", redirect:"error", signal:AbortSignal.timeout(10000),
+  });
+  if (!response.ok) return false;
+  const receipt = await response.json();
+  return receipt.valid === true && receipt.fulfilled === true && !receipt.guest_checkout &&
+    receipt.session?.id === pending.sessionId &&
+    normalizeEmail(receipt.session.customer_email) === normalizeEmail(session.user.email);
 }
 
 async function returnToMemberBatch(sender) {
@@ -3318,15 +3348,22 @@ async function returnToMemberBatch(sender) {
   if (!isBatchCreateTab(tab) || tab.pendingUrl || new URL(tab.url).origin !== pending.origin) return false;
   const {capacity} = await getBatchCapacity();
   if (!capacity?.allowed || capacity.requiresPaidBatch || !(capacity.available > 0)) return false;
-  const {recovery} = await getBatchRecovery({tab});
-  if (!recovery || !affordableBatchItems(recovery, capacity) || recovery.batchId !== pending.batchId || recovery.ownerId !== pending.ownerId ||
-      recovery.updatedAt !== pending.updatedAt || recovery.status !== "paused" || recovery.discardRequested) return false;
+  if (pending.previewRevision) {
+    if (!await confirmedPreviewPayment(pending)) return false;
+  } else {
+    const {recovery} = await getBatchRecovery({tab});
+    if (!recovery || !affordableBatchItems(recovery, capacity) || recovery.batchId !== pending.batchId || recovery.ownerId !== pending.ownerId ||
+        recovery.updatedAt !== pending.updatedAt || recovery.status !== "paused" || recovery.discardRequested) return false;
+  }
   const source = await getTabIfPresent(tab.id);
   if (!isBatchCreateTab(source) || source.pendingUrl || new URL(source.url).origin !== pending.origin) return false;
   const active = await activateTab(tab.id);
   if (!isBatchCreateTab(active) || active.pendingUrl || new URL(active.url).origin !== pending.origin) return false;
+  const latest = (await chrome.storage.session.get(BATCH_CHECKOUT_KEY))[BATCH_CHECKOUT_KEY];
+  if (latest?.sessionId !== pending.sessionId || (await getStoredSession())?.user?.id !== pending.ownerId) return false;
   await chrome.storage.session.remove(BATCH_CHECKOUT_KEY);
   const received = await sendTabMessage(tab.id, {type:"BATCH_CHECKOUT_RETURN",
+    ...(pending.previewRevision ? {previewRevision:pending.previewRevision} : {}),
     origin:pending.origin, ownerId:pending.ownerId, batchId:pending.batchId, updatedAt:pending.updatedAt});
   if (!received?.ok) return false;
   if (sender.tab.openerTabId === tab.id && sender.tab.id !== tab.id) {
@@ -3487,6 +3524,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     switch (message.type) {
       case "GUEST_CHECKOUT_FIELD":
+      case "GUEST_CHECKOUT_FRAME":
+      case "GUEST_CHECKOUT_EMAIL":
+      case "GUEST_CHECKOUT_CODE":
       case "GUEST_CHECKOUT_START":
       case "GUEST_CHECKOUT_STATUS":
         sendResponse(await guestCheckout.handle(message, sender));
@@ -3700,7 +3740,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       case "CREATE_CHECKOUT": {
         const checkout = await createCheckout(message);
-        if (checkout.ok && message.resumeBatchId)
+        if (checkout.ok && (message.resumeBatchId || message.previewRevision))
           await rememberBatchCheckout(message, sender, checkout.url).catch(() => {});
         sendResponse(checkout);
         break;
