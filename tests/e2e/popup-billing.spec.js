@@ -437,6 +437,18 @@ test.describe("popup billing portal", () => {
     );
   });
 
+  test("a device-only subscription requires sign-in for billing",async ({page})=>{
+    await installPopupHarness(page,{
+      initialStorage:{
+        supabaseSession:{...createSession(),user:{id:"guest",is_anonymous:true}},
+        userProfile:createPaidProfile(),
+      },
+    });
+    await expect(page.locator("body")).toHaveAttribute("data-view","signed-out");
+    await expect(page.locator("#manageBtn")).not.toBeVisible();
+    await expect(page.locator("#emailInput")).toBeVisible();
+  });
+
   test("opens the billing portal from the stored extension session, not popup Supabase memory", async ({
     page,
   }) => {

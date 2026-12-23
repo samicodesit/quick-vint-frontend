@@ -149,7 +149,8 @@ for (const topup of ["pack","subscription"]) test("guest phone batch runs 1 free
         if (body.action === "start") {
           expect(payments.length).toBe(0);
           expect(auth).toBeUndefined();
-          expect(body.email).toBe("buyer@example.com");
+          expect(body).not.toHaveProperty("email");
+          expect(body.direct).toBe(true);
           expect(body.deviceKey).toMatch(/^[a-f0-9]{64}$/);
           deviceKey = body.deviceKey;
         } else {
@@ -225,18 +226,8 @@ for (const topup of ["pack","subscription"]) test("guest phone batch runs 1 free
         const preview = await sendFromExtensionContent(context,page,{type:"BATCH_PREVIEW_LOAD",ownerId:null});
         expect(preview.groups.map(group => group.map(photo => photo.name))).toEqual(
           files.slice(1).map((_,i) => ["photo-"+(i+1)+".jpg"]));
-        const field = plans.frameLocator(".al-checkout-field").getByRole("textbox");
-        await expect(field).toBeVisible();
+        await expect(plans.locator("iframe,input")).toHaveCount(0);
         if (topup === "pack") await capture(page,"first-pack-plans");
-        for (const invalid of ["","missing-at-sign"]) {
-          await field.fill(invalid);
-          await plans.locator(".seller-submit").click();
-          await expect(plans.getByRole("alert")).toContainText("valid email");
-          expect(popups.length).toBe(0);
-          expect(payments.length).toBe(0);
-        }
-        await field.fill("buyer@example.com");
-        await expect(plans.getByRole("alert")).toHaveCount(0);
       } else {
         await expect(plans.locator(".al-checkout-field,input[type=email]")).toHaveCount(0);
         await capture(page,"topup-"+topup+"-plans");

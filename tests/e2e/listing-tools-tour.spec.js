@@ -768,12 +768,12 @@ for (const mode of ["phone","batch","gen"]) test("spent guest sees plans before 
     for (const interval of ["monthly", "annual"]) {
       await plans.locator(".al-interval[value="+interval+"]").click();
       await expect(plans).toContainText("Starter");
-      await expect(plans.locator(".seller-submit")).toBeHidden();
-      await expect(plans.frameLocator(".al-checkout-field").getByRole("button",{name:"Send code"})).toBeVisible();
+      await expect(plans.locator(".seller-submit")).toBeEnabled();
+      await expect(plans.frameLocator(".al-checkout-field").getByRole("textbox")).toBeVisible();
       expect(await plans.evaluate(el => el.offsetHeight)).toBe(initialHeight);
     }
     await plans.locator(".al-interval[value=once]").click();
-    await expect(plans.locator(".al-checkout-host")).toBeVisible();
+    await expect(plans.locator("iframe")).not.toBeVisible();
     await expect(plans.locator(".seller-submit")).toHaveAccessibleName(/10 credits/);
     await expect(p.locator("#quickvint-batch-modal,#quickvint-phone-modal")).toHaveCount(0);
     await expect(p.getByTestId("title--input")).toHaveValue("My listing");
@@ -782,28 +782,24 @@ for (const mode of ["phone","batch","gen"]) test("spent guest sees plans before 
   } finally {await f.close();}
 });
 
-test("guest verifies an email inline and explicitly pays for the chosen annual plan", async () => {
+test("guest selects an annual plan and goes to Stripe with email only on a trusted click", async () => {
   const f = await openBatchJourney({session:{}});
   try {
     const p=f.controller;
     await p.setViewportSize({width:1366,height:768});
-    const email="seller@example.invalid", token="123456";
-    const user={id:"checkout-user",email,email_confirmed_at:new Date().toISOString()};
-    const requests=[], checkouts=[];
-    await f.context.route("https://autolister.app/api/auth/magic-link", route=>{
-      requests.push(route.request().postDataJSON());
-      return route.fulfill({json:{ok:true}});
-    });
-    await f.context.route("https://jqloiovdwjaornnfvmyu.supabase.co/auth/v1/verify**", route=>{
-      expect(route.request().postDataJSON()).toMatchObject({email,token,type:"email"});
-      const exp=Math.floor(Date.now()/1000)+3600;
-      const jwt=[{alg:"HS256",typ:"JWT"},{sub:user.id,exp}].map(s=>Buffer.from(JSON.stringify(s)).toString("base64url")).join(".");
-      return route.fulfill({json:{user,access_token:jwt+".local-signature",refresh_token:"fixture-only",expires_in:3600,token_type:"bearer"}});
-    });
-    await f.context.route("https://autolister.app/api/stripe/guest-checkout", route=>route.fulfill({json:{claimed:false}}));
-    await f.context.route("https://autolister.app/api/stripe/create-checkout",route=>{
-      checkouts.push(route.request().postDataJSON());
-      return route.fulfill({json:{url:"https://checkout.stripe.com/c/pay/cs_test_subscription"}});
+    await realisticFixture(p);
+    const checkouts=[];
+    const sessionId="cs_live_subscription";
+    let cancelled;
+    await f.context.route("https://autolister.app/api/stripe/guest-checkout", route=>{
+      const body=route.request().postDataJSON();
+      if(body.action==="status") return route.fulfill({json:{paid:false,expired:false}});
+      if(body.action==="cancel") {
+        cancelled=body;
+        return route.fulfill({json:{expired:true}});
+      }
+      checkouts.push(body);
+      return route.fulfill({json:{url:"https://checkout.stripe.com/c/pay/"+sessionId,sessionId}});
     });
     await f.context.route("https://checkout.stripe.com/**",route=>route.fulfill({body:"Test checkout"}));
     await f.worker.evaluate(()=>chrome.storage.local.set({firstDraftReceipt:{settled:true}}));
@@ -814,42 +810,57 @@ test("guest verifies an email inline and explicitly pays for the chosen annual p
     const annual=plans.locator(".al-interval[value=annual]");
     await annual.click();
     await plans.locator(".al-row[value=pro]").click();
-    const frame=plans.frameLocator(".al-checkout-field");
-    const send=frame.getByRole("button",{name:"Send code"});
-    await expect(send).toBeVisible();
-    await shot(p,"checkout-subscription-email");
-    await frame.getByRole("textbox").fill(email);
-    await send.evaluate(button=>button.click());
-    await send.click();
-    await expect(frame.locator("#otp")).toBeVisible();
-    expect(requests).toEqual([{email}]);
-    await shot(p,"checkout-subscription-code");
-    await frame.locator("#otp").fill(token);
-    await frame.getByRole("button",{name:"Verify code"}).click();
-    await expect(plans.locator(".al-checkout-field")).toHaveCount(0);
+    const field=plans.frameLocator(".al-checkout-field").getByRole("textbox");
+    await expect(field).toBeVisible();
     await expect(annual).toHaveAttribute("aria-pressed","true");
     await expect(plans.locator(".al-row[value=pro]")).toHaveAttribute("aria-pressed","true");
     await expect(p.getByTestId("title--input")).toHaveValue("My listing");
     const pay=plans.locator(".seller-submit");
     await pay.evaluate(button=>button.click());
-    await shot(p,"checkout-subscription-pay");
+    await shot(p,"direct-extension");
+    await pay.click();
+    await expect(plans.getByRole("alert")).toContainText("valid email");
+    await field.fill("buyer@example.com");
+    await expect(plans.getByRole("alert")).toHaveCount(0);
+    expect(await plans.innerHTML()).not.toContain("buyer@example.com");
     expect(checkouts).toHaveLength(0);
-    await Promise.all([p.waitForEvent("popup"),pay.click()]);
-    await expect.poll(()=>checkouts.length).toBe(1);
-    expect(checkouts[0]).toMatchObject({email,tier:"pro",interval:"annual",catalog:"seller_v2"});
+    const [popup]=await Promise.all([p.waitForEvent("popup"),pay.click()]);
+    await expect(popup).toHaveURL("https://checkout.stripe.com/c/pay/"+sessionId);
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0]).toMatchObject({action:"start",direct:true,checkoutType:"subscription",tier:"pro",interval:"annual"});
+    expect(checkouts[0].email).toBe("buyer@example.com");
+    const site=process.env.AUTOLISTER_API_PATH;
+    if (site) {
+      const cancel=fs.readFileSync(path.join(site,"src/pages/cancel.html"),"utf8")
+        .replace("mommklhpammnlojjobejddmidmdcalcl",new URL(f.worker.url()).hostname);
+      await popup.route("https://autolister.app/**",route=>{
+        const url=new URL(route.request().url());
+        if (url.pathname==="/cancel") return route.fulfill({contentType:"text/html",body:cancel});
+        if (url.pathname==="/api/stripe/verify-session") return route.fulfill({json:{valid:false}});
+        return route.abort();
+      });
+      const closed=popup.waitForEvent("close",{timeout:10000});
+      await popup.goto("https://autolister.app/cancel?session_id="+sessionId,{waitUntil:"commit"});
+      await closed;
+      expect(cancelled).toEqual({action:"cancel",sessionId,deviceKey:checkouts[0].deviceKey});
+      await expect(plans).not.toBeVisible();
+      await expect(p.getByTestId("title--input")).toHaveValue("My listing");
+      expect(f.requests).toHaveLength(0);
+    }
+    expect(f.events.some(e=>e.event.startsWith("signin_"))).toBe(false);
   } finally {await f.close();}
 });
 
-test("duplicate payment is blocked before Stripe and a corrected address can be used", async () => {
+test("duplicate payment is blocked before Stripe with a recovery action", async () => {
   const f=await openBatchJourney({session:{}});
   try {
     const p=f.controller;
     await p.setViewportSize({width:1366,height:768});
     await realisticFixture(p);
-    const emails=[];
+    let starts=0;
     await f.context.route("https://autolister.app/api/stripe/guest-checkout", route=>{
       const body=route.request().postDataJSON();
-      if(body.action==="start") emails.push(body.email);
+      if(body.action==="start") starts++;
       return route.fulfill({status:409,json:{code:"purchase_exists"}});
     });
     await f.worker.evaluate(()=>chrome.storage.local.set({firstDraftReceipt:{settled:true}}));
@@ -857,27 +868,16 @@ test("duplicate payment is blocked before Stripe and a corrected address can be 
     const trigger=p.locator("#quickvint-batch-btn");
     await trigger.press("Enter");
     const plans=p.locator("#quickvint-toast.paywall");
-    const field=plans.frameLocator(".al-checkout-field").getByRole("textbox");
-    await field.focus();
-    await expect(field).toBeFocused();
+    await expect(plans.locator(".seller-submit")).toBeVisible();
     await p.keyboard.press("Escape");
     await expect(plans).not.toBeVisible();
     await expect(trigger).toBeFocused();
     await trigger.click();
     const pay=plans.locator(".seller-submit");
-    await pay.click();
-    await field.fill("buyer@example.com");
-    await expect(plans.getByRole("alert")).toHaveCount(0);
     await pay.press("Enter");
     await expect(plans.getByRole("alert")).toContainText("restore a purchase");
-    await expect(pay).toBeDisabled();
-    await shot(p,"duplicate-blocked");
-    expect(emails).toEqual(["buyer@example.com"]);
-    await field.fill("another@example.com");
-    await expect(pay).toBeEnabled();
-    await expect(plans.getByRole("alert")).toHaveCount(0);
-    await field.focus();
-    await expect(field).toBeFocused();
+    await expect(plans.locator(".al-existing-account")).toBeVisible();
+    expect(starts).toBe(1);
     await p.keyboard.press("Escape");
     await expect(plans).not.toBeVisible();
     expect(f.requests).toHaveLength(0);
@@ -1234,8 +1234,11 @@ for (const source of ["computer", "phone", "occupied"]) test("guest batch saves 
       const request=route.request(), payload=request.postDataJSON();
       actions.push(payload.action);
       if (payload.action==="start") {
-        expect(payload.email).toBe("buyer@example.com");
-        expect(payload).toMatchObject({checkoutType:"credit_pack",packId:"credits_10"});
+        expect(payload.email).toBe(source==="phone"?"buyer@example.com":undefined);
+        expect(payload.direct).toBe(true);
+        expect(payload).toMatchObject(source==="phone"
+          ? {checkoutType:"subscription",tier:"starter",interval:"annual"}
+          : {checkoutType:"credit_pack",packId:"credits_10"});
         expect(payload.deviceKey).toMatch(/^[a-f0-9]{64}$/);
         deviceKey=payload.deviceKey;
         expect(request.headers().authorization).toBeUndefined();
@@ -1272,16 +1275,16 @@ for (const source of ["computer", "phone", "occupied"]) test("guest batch saves 
     await expect(p.getByTestId("title--input")).toHaveValue(source==="occupied"?"Already written":"Olive jacket");
     expect(f.events.some(e=>e.event.startsWith("signin_"))).toBe(false);
     if (source==="occupied") return;
-    if (source==="phone") await plans.locator(".al-interval[value=once]").click();
-    const field=plans.frameLocator(".al-checkout-field").getByRole("textbox");
-    await expect(field).toBeVisible();
+    if (source==="phone") {
+      await plans.locator(".al-interval[value=annual]").click();
+      const field=plans.frameLocator(".al-checkout-field").getByRole("textbox");
+      await plans.locator(".seller-submit").click();
+      await expect(plans.getByRole("alert")).toContainText("valid email");
+      await field.fill("buyer@example.com");
+      await expect(plans.getByRole("alert")).toHaveCount(0);
+    } else await expect(plans.locator("iframe,input")).toHaveCount(0);
     if (source==="computer") await shot(p,"batch-plans");
-    await plans.locator(".seller-submit").click();
-    await expect(plans.getByRole("alert")).toContainText("valid email");
     expect(actions).not.toContain("start");
-    await field.fill("buyer@example.com");
-    await expect(plans.getByRole("alert")).toHaveCount(0);
-    expect(await plans.innerHTML()).not.toContain("buyer@example.com");
     const [popup]=await Promise.all([p.waitForEvent("popup"),plans.locator(".seller-submit").click()]);
     await expect(popup).toHaveURL(/checkout.stripe.com/);
     expect(actions).toContain("start");
@@ -1306,9 +1309,15 @@ for (const source of ["computer", "phone", "occupied"]) test("guest batch saves 
       await expect(plans.locator(".seller-submit,.al-checkout-field")).toHaveCount(0);
       expect(signups).toBe(0);
       if (source==="computer") await shot(p,"confirming");
+      else {
+        await p.reload();
+        await expect(plans.getByRole("status")).toHaveText("Confirming payment…");
+        await expect(plans.locator(".seller-submit,iframe")).toHaveCount(0);
+        expect(signups).toBe(0);
+      }
     }
     paid=true;
-    if (source==="phone") await p.reload();
+    if (!site && source==="phone") await p.reload();
     await p.bringToFront();
     // Returning from checkout must start the next item without another click.
     await expect.poll(()=>f.requests.length,{timeout:15000}).toBeGreaterThanOrEqual(1);

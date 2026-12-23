@@ -255,7 +255,8 @@ async function secondListing({context, landing, listingUrl, extension, id}) {
       const body = request.postDataJSON();
       if (body.action === "start") {
         expect(auth).toBeUndefined();
-        expect(body.email).toBe("buyer@example.com");
+        expect(body).not.toHaveProperty("email");
+        expect(body.direct).toBe(true);
         expect(body.deviceKey).toMatch(/^[a-f0-9]{64}$/);
         expect(body).toMatchObject({checkoutType:"credit_pack",packId:"credits_10"});
         deviceKey = body.deviceKey;
@@ -317,15 +318,10 @@ async function secondListing({context, landing, listingUrl, extension, id}) {
   };
   await generate.click();
   const plans = page.locator("#quickvint-toast.paywall");
-  const field = plans.frameLocator(".al-checkout-field").getByRole("textbox");
-  await expect(field).toBeVisible();
+  await expect(plans.locator("iframe,input")).toHaveCount(0);
+  await expect(plans.locator(".seller-submit")).toBeVisible();
   await capture("paywall");
   expect(calls).toEqual(["free"]);
-  await page.evaluate(() => window.addEventListener("message", event => {
-    if (event.data?.type === "AL_CHECKOUT_VALIDITY") window.checkoutReady = event.data.valid;
-  }));
-  await field.fill("buyer@example.com");
-  await page.waitForFunction(() => window.checkoutReady);
   const [popup] = await Promise.all([page.waitForEvent("popup"),plans.locator(".seller-submit").click()]);
   await expect(popup).toHaveURL(/checkout.stripe.com/);
   expect(calls).toEqual(["free","checkout"]);

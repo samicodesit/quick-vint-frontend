@@ -1086,7 +1086,7 @@ async function getBillingPortal({ email, expectedUserId }) {
       { entryPoint: "billing_portal" },
       { allowUsable: true, expectedUserId },
     );
-    if (!session?.access_token || !session.user?.id ||
+    if (!session?.access_token || !session.user?.id || session.user.is_anonymous ||
         normalizeEmail(session.user.email) !== expectedEmail) return null;
 
     const response = await fetch(`${API_BASE}/api/stripe/create-portal`, {
@@ -3452,7 +3452,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     sendResponse({ installed: true });
     return false;
   }
-  if (message?.type === "GUEST_CHECKOUT_RETURN") {
+  if (message?.type === "GUEST_CHECKOUT_RETURN" || message?.type === "GUEST_CHECKOUT_CANCEL") {
     guestCheckout.focusReturn(message, sender).then(sendResponse, () => sendResponse({ ok: false }));
     return true;
   }
@@ -3524,9 +3524,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     switch (message.type) {
       case "GUEST_CHECKOUT_FIELD":
-      case "GUEST_CHECKOUT_FRAME":
-      case "GUEST_CHECKOUT_EMAIL":
-      case "GUEST_CHECKOUT_CODE":
       case "GUEST_CHECKOUT_START":
       case "GUEST_CHECKOUT_STATUS":
         sendResponse(await guestCheckout.handle(message, sender));

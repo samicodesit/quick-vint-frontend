@@ -949,6 +949,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const user = data.supabaseSession?.user || null;
     const profile = data.userProfile || null;
 
+    // A subscription purchased on this device is usable immediately.
+    // Management still requires an email-verified account.
+    if (user?.is_anonymous && profile?.subscription_tier !== "free")
+      return render(null, null);
     if (user && !profile) {
       setView("loading");
       refreshProfileInBackground({ force: true });

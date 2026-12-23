@@ -32,7 +32,7 @@ const guest = { user: { id: "anonymous", is_anonymous: true }, access_token: "is
   refresh_token: "unit-refresh", expires_at: 4000000000 };
 
 function harness(responses = []) {
-  const saved = {"autolisterGuestField:8": {origin, email}}, persistent = {}, focused = [], sent = [];
+  const saved = {"autolisterGuestField:8":{origin,email}}, persistent = {}, focused = [], sent = [];
   const event = { addListener() {} };
   let recover, onUpdate, onRemove, onLogin;
   const requests = [];
@@ -64,11 +64,6 @@ function harness(responses = []) {
     supabase: { createClient(url, key, options) {
       state.options = options.auth;
       return {auth:{
-        async verifyOtp(input) {
-          state.otp = input;
-          if (state.onVerify) state.onVerify();
-          return {data:{session:state.verified}};
-        },
         async signInAnonymously(input) {
           const proof = require("node:crypto").createHash("sha256").update(saved.autolisterGuestCheckout.deviceKey).digest("hex");
           assert.equal(input.options.data.pack_proof, proof);
@@ -331,52 +326,7 @@ test("guest checkout accepts only supported products on a guest top-level listin
   assert.equal(h.requests.length, 0);
 });
 
-const register={type:"GUEST_CHECKOUT_FRAME",nonce:batchId};
-const sendCode={type:"GUEST_CHECKOUT_EMAIL",nonce:batchId,email};
-const verifyCode={type:"GUEST_CHECKOUT_CODE",nonce:batchId,email,token:"123456"};
 const verified={...signedIn,user:{id:"buyer",email,email_confirmed_at:"2026-01-02"},refresh_token:"fixture-only"};
-
-test("only the bound checkout frame may send a code and verify it once without initiating payment",async()=>{
-  const h=harness([{}]);
-  assert.equal((await h.call(sendCode,fieldSender)).ok,false);
-  assert.equal((await h.call(register,fieldSender)).ok,false);
-  assert.equal((await h.call(register)).ok,true);
-  assert.equal((await h.call(sendCode)).ok,false);
-  assert.equal((await h.call({...sendCode,nonce:"revision"},fieldSender)).ok,false);
-  assert.equal((await h.call({...sendCode,email:"other@example.invalid"},fieldSender)).ok,false);
-  assert.equal(h.requests.length,0);
-  const attempts=await Promise.all([h.call(sendCode,fieldSender),h.call(sendCode,fieldSender)]);
-  assert.equal(attempts[0].ok,true);
-  assert.equal(attempts[1].error,"cooldown");
-  assert.equal(h.requests[0].endpoint,"https://unit.invalid/api/auth/magic-link");
-  assert.deepEqual(h.requests[0].body,{email});
-  assert.equal((await h.call(verifyCode,{...fieldSender,documentId:"other"})).ok,false);
-  assert.equal((await h.call({...verifyCode,token:"1234"},fieldSender)).ok,false);
-  assert.equal(h.state.otp,undefined);
-  h.state.verified=verified;
-  assert.deepEqual({...await h.call(verifyCode,fieldSender)},{ok:true});
-  assert.equal(h.state.auth.user.id,"buyer");
-  assert.equal(h.state.options.persistSession,false);
-  assert.equal(h.requests.length,1);
-  assert.equal((await h.call(verifyCode,fieldSender)).ok,false);
-});
-
-test("checkout verification fails closed on wrong identity, another sign-in, or a pending pack",async()=>{
-  for (const failure of ["pending","closed","mismatch","unverified","race","navigation"]) {
-    const h=harness([{}]);
-    await h.call(register);
-    await h.call(sendCode,fieldSender);
-    h.state.verified=structuredClone(verified);
-    if (failure==="pending") h.saved.autolisterGuestCheckout=checkout;
-    if (failure==="closed") await h.call({...register,close:true});
-    if (failure==="mismatch") h.state.verified.user.email="other@example.invalid";
-    if (failure==="unverified") delete h.state.verified.user.email_confirmed_at;
-    if (failure==="race") h.state.onVerify=()=>{ h.state.auth=guest; };
-    if (failure==="navigation") h.navigate();
-    assert.equal((await h.call(verifyCode,fieldSender)).ok,false,failure);
-    assert.equal(h.state.auth,failure==="race" ? guest : undefined);
-  }
-});
 
 test("verified batch handoff requires the exact fulfilled purchase, owner and preview, and consumes it once",async()=>{
   const saved={}, actions=[];
@@ -423,6 +373,20 @@ test("verified batch handoff requires the exact fulfilled purchase, owner and pr
   assert.equal(actions[0].message.ownerId,"buyer");
 });
 
+test("only subscriptions use a protected email, never one supplied by the listing", async () => {
+  for (const product of [pack, start, {...start,tier:"pro",interval:"monthly"}]) {
+    const h = harness([checkout]);
+    const subscription=product.checkoutType==="subscription";
+    assert.equal((await h.call({...product,email:"other@example.invalid",deviceKey:"page",requestId:"page"})).url, checkout.url);
+    const {type,...plan}=product;
+    const {requestId,deviceKey,...request}=h.requests[0].body;
+    assert.deepEqual(request,{action:"start",...plan,direct:true,...(subscription ? {email} : {})});
+    assert.match(deviceKey,/^[0-9a-f]{64}$/);
+    assert.match(requestId,/^[0-9a-f-]{36}$/);
+    assert.equal(h.saved.autolisterGuestCheckout.email,subscription ? email : undefined);
+  }
+});
+
 test("private input accepts only its own extension frame, clears invalid values and navigation", async () => {
   const h = harness([checkout]);
   const input = value => h.call({ ...field, email: value }, fieldSender);
@@ -446,6 +410,32 @@ test("private input accepts only its own extension frame, clears invalid values 
   assert.equal(h.requests[0].body.email, email);
   assert.equal(h.saved["autolisterGuestField:8"], undefined);
   assert.deepEqual(h.persistent, { autolisterGuestPurchaseToVerify:true });
+});
+
+test("retrying a pre-upgrade order keeps the original address and idempotency key", async () => {
+  const h=harness([null,checkout]);
+  await h.call(pack);
+  delete h.saved.autolisterGuestCheckout.direct;
+  h.saved.autolisterGuestCheckout.email=email;
+  h.restart();
+  assert.equal((await h.call({...pack,email:"other@example.invalid"})).url,checkout.url);
+  const {direct,...order}=h.requests[0].body;
+  assert.deepEqual(h.requests[1].body,{...order,email});
+});
+
+test("anonymous subscription claims once and never enables a new plan or a device pack top-up",async()=>{
+  const h=harness([checkout,unpaid,paid,{claimed:true}]);
+  await h.call({...start,continuation:"batch"});
+  h.saved.autolisterGuestCheckout.previewRevision="revision";
+  assert.equal((await h.call(status)).claimed,false);
+  const [first,again]=await Promise.all([h.call(status),h.call(status)]);
+  assert.equal(first.continuation,"batch");
+  assert.equal(first.previewRevision,"revision");
+  assert.equal(again.claimed,false);
+  assert.equal(h.saved.autolisterGuestPack,undefined);
+  assert.equal((await h.call(start)).error,"account_changed");
+  assert.equal((await h.call({...pack,singleTopUp:true,expectedAccountId:guest.user.id})).error,"account_changed");
+  assert.deepEqual(h.requests.map(r=>r.body.action),["start","status","status","claim"]);
 });
 
 test("duplicate purchase is reported without navigation or leaking a private response", async () => {
@@ -627,10 +617,10 @@ test("lost start response reuses the request UUID and an expired session permits
   assert.equal((await h.call({ ...pack, email: "private", sessionId: "spoof" })).url, checkout.url);
   const first = h.requests[0].body;
   assert.deepEqual(first, h.requests[1].body);
-  assert.deepEqual(Object.keys(first).sort(), ["action", "checkoutType", "deviceKey", "email", "packId", "requestId"]);
+  assert.deepEqual(Object.keys(first).sort(), ["action", "checkoutType", "deviceKey", "direct", "packId", "requestId"]);
   assert.match(first.deviceKey, /^[0-9a-f]{64}$/);
   assert.match(first.requestId, /^[0-9a-f-]{36}$/);
-  await h.call(field, fieldSender);
+  await h.call(field,fieldSender);
   assert.equal((await h.call(start)).url, checkout.url);
   assert.notEqual(h.requests[3].body.requestId, first.requestId);
 });
@@ -644,6 +634,28 @@ test("untrusted checkout destinations cannot escape or redirect the worker", asy
   const h = harness([{ ...checkout, sessionId: "cs_live_unexpected" }, checkout]);
   assert.equal((await h.call(start)).ok, false);
   assert.equal((await h.call(pack)).ok, true);
+});
+
+test("only the exact direct checkout popup can release an unpaid order on cancel",async()=>{
+  for (const order of [start,pack]) {
+    const h=harness([checkout,{expired:false},{expired:true}]);
+    await h.call(order);
+    const url="https://autolister.app/cancel?session_id="+checkout.sessionId;
+    const from={url,frameId:0,tab:{id:99,openerTabId:8}};
+    const cancel={type:"GUEST_CHECKOUT_CANCEL",sessionId:checkout.sessionId};
+    for (const patch of [{url:url+"&session_id=other"},{url:url.replace("cancel","success")},
+      {url:url.replace("autolister.app","other.invalid")},{frameId:2},{tab:{id:99,openerTabId:9}}])
+      assert.equal((await h.focusReturn(cancel,{...from,...patch})).ok,false);
+    assert.equal(h.requests.length,1);
+    assert.equal((await h.focusReturn(cancel,from)).ok,false);
+    assert.ok(h.saved.autolisterGuestCheckout);
+    assert.deepEqual(h.requests[1].body,{action:"cancel",sessionId:checkout.sessionId,deviceKey:h.requests[0].body.deviceKey});
+    assert.equal((await h.focusReturn(cancel,from)).ok,true);
+    assert.equal(h.saved.autolisterGuestCheckout,undefined);
+    assert.deepEqual(h.sent,[{id:8,type:"GUEST_CHECKOUT_CANCEL"}]);
+    assert.equal((await h.focusReturn(cancel,from)).ok,false);
+    assert.equal(h.requests.length,3);
+  }
 });
 
 test("success return only focuses the matching listing, never grants or relays checkout fields", async () => {

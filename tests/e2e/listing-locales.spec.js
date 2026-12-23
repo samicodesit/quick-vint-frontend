@@ -3,7 +3,7 @@ const { openBatchJourney } = require("./batch-journey");
 require("../../lib/shared-ui-copy.js");
 require("../../lib/listing-tools-copy.js");
 
-test("guest phone upload and private checkout use the toolbar language, including Czech and narrow screens", async () => {
+test("guest phone upload and direct checkout use the toolbar language, including Czech and narrow screens", async () => {
   const f = await openBatchJourney({ session: {} });
   try {
     const p = f.controller;
@@ -40,21 +40,22 @@ test("guest phone upload and private checkout use the toolbar language, includin
     await expect(p.locator("#quickvint-gen-btn")).not.toContainText("Brouillon gratuit");
 
     const plans = p.locator("#quickvint-toast.paywall");
-    const field = plans.frameLocator(".al-checkout-field").getByRole("textbox");
     for (const [locale, copy] of Object.entries(catalog)) {
       await pick(locale);
       await p.locator("#quickvint-batch-btn").click();
       await expect(plans.locator(".al-existing-account")).toHaveText(copy["Already paid? Sign in"]);
-      await expect(plans.locator(".al-checkout-field")).toHaveAttribute("title", copy["Checkout email"]);
+      await expect(plans.locator("iframe,input")).toHaveCount(0);
+      const pay = plans.locator(".seller-submit");
+      await expect(pay).toBeEnabled();
+      expect(await pay.evaluate(button => button.getBoundingClientRect().bottom <= innerHeight), locale).toBe(true);
+      await plans.locator(".al-interval[value=monthly]").click();
+      const field=plans.frameLocator(".al-checkout-field").getByRole("textbox");
       await expect(field).toBeVisible();
-      const layout = await field.evaluate(input => ({
-        lang: document.documentElement.lang,
-        label: input.labels[0].textContent.trim(),
-        fits: input.getBoundingClientRect().bottom <= innerHeight,
+      await expect(plans.locator(".al-checkout-field")).toHaveAttribute("title",copy["Checkout email"]);
+      const input=await field.evaluate(element=>({
+        locale:document.documentElement.lang, fits:element.getBoundingClientRect().bottom<=innerHeight,
       }));
-      expect(layout.lang).toBe(locale);
-      expect(layout.fits, locale).toBe(true);
-      if (locale !== "en") expect(layout.label).not.toContain("Email for receipts");
+      expect(input).toEqual({locale,fits:true});
       await plans.locator(".paywall-close").click();
       await expect(plans).not.toBeVisible();
     }
