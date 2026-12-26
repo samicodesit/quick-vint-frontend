@@ -4101,6 +4101,7 @@
   });
   function getListingPhotoController() {
     if (!listingPhotoController && globalThis.AutoListerListingPhotos) {
+      const modelPhotoAliases = new Map();
       listingPhotoController = globalThis.AutoListerListingPhotos.create({
         grid: () => document.querySelector(SELECTORS.mediaGrid),
         images: () => Array.from((document.querySelector(SELECTORS.mediaGrid) || document).querySelectorAll(SELECTORS.mediaImage)),
@@ -4112,7 +4113,7 @@
           syncBackOption();
         },
         sourceRevision: () => originalPhotoRevision,
-        originalKey: src => batchPhotoAliases?.get(src),
+        originalKey: src => batchPhotoAliases?.get(src) || modelPhotoAliases.get(src),
         download: async url => {
           const result = await downloadPhoneUploadFile({ url, name: 'model.jpg' }, { timeoutMs: 20000 });
           if (!result.file) throw new Error('model_photo_download_failed');
@@ -4120,9 +4121,12 @@
           return result.file;
         },
         inject: (file, upload) => injectFilesIntoVinted([file], 'model_generated', {
-          batchTask: batchPhotoAliases ? upload : null,
+          batchTask: upload,
         }),
-        rememberPhoto: (src, key) => batchPhotoAliases?.set(src, key),
+        rememberPhoto: (src, key) => {
+          modelPhotoAliases.set(src, key);
+          batchPhotoAliases?.set(src, key);
+        },
         changed: () => {
           const captured = getActiveCapturedPromptUpload();
           if (captured) captured.orderTrusted = false;
@@ -20252,7 +20256,9 @@
       throw new Error("Still uploading.");
     }
 
-    if(getListingPhotoController()?.uncertain)throw new Error(globalThis.AutoListerPhotoUI.text('Couldn’t add model photos.'));
+    // A pending photo must not authorize another model upload. Text-only
+    // regeneration can still use the retained originals after model is disabled.
+    if(listingModelEnabled !== false && getListingPhotoController()?.uncertain)throw new Error(globalThis.AutoListerPhotoUI.text('Couldn’t add model photos.'));
     let imageEntries = getUploadedImageEntries();
     const modelPhotoSourceKey = getListingPhotoController()?.sourceKey();
     const generationRevision = originalPhotoRevision;
