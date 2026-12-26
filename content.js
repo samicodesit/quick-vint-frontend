@@ -13891,11 +13891,11 @@
     return `out_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   }
 
-  function startGenerationOutputEditTracking({ generationAttemptId, generationOwnerId, requestId, mode,
+  function startGenerationOutputEditTracking({ generationAttemptId, generationOwnerId, requestId, mode, guestTrialId,
     photoCount, titleLanguageCode, descriptionLanguageCode, descriptionApplyChoice,
     generatedTitle, generatedDescription, initiallyApplied = [] }) {
     activeGenerationOutputEditCleanup?.("new_generation");
-    if (!generationOwnerId || !generationAttemptId) return;
+    if (!guestTrialId && (!generationOwnerId || !generationAttemptId)) return;
     const pathname = window.location.pathname;
     const baseline = { title: normalizeTrackedOutputText(generatedTitle), description: normalizeTrackedOutputText(generatedDescription) };
     const current = { ...baseline };
@@ -13919,11 +13919,17 @@
       });
       if (ready.length && !expiry)
         expiry = setTimeout(() => cleanup("expired"), GENERATION_OUTPUT_EDIT_TRACKING_TTL_MS);
-      if (ready.length === 2 && requestId) {
+      if (ready.length === 2 && (requestId || guestTrialId)) {
         reportedExposure = true;
-        trackGrowthEvent("generation_output_visible", {
-          generationAttemptId, generationRequestId: requestId, mode, titleLanguageCode, descriptionLanguageCode,
-        }, generationOwnerId);
+        if (guestTrialId) {
+          trackGrowthEvent("first_draft_step", {
+            entryPoint: "filled", workspaceItemId: guestTrialId,
+          }, null);
+        } else {
+          trackGrowthEvent("generation_output_visible", {
+            generationAttemptId, generationRequestId: requestId, mode, titleLanguageCode, descriptionLanguageCode,
+          }, generationOwnerId);
+        }
       }
     }
 
@@ -13935,32 +13941,39 @@
       const now = Date.now();
       const titleChanged = current.title !== baseline.title;
       const descriptionChanged = current.description !== baseline.description;
-      const changedFields = ["title", "description"].filter(f => current[f] !== baseline[f]).join(",");
-      const changedText = {};
-      // A complete undo needs only flags. Never include an unaccepted suggestion or original listing text.
-      if (changedFields) {
-        for (const field of enabled) {
-          const name = field === "title" ? "Title" : "Description";
-          changedText["generated" + name] = baseline[field];
-          changedText["final" + name] = current[field];
+      if (guestTrialId) {
+        trackGrowthEvent("first_draft_step", {
+          entryPoint: "changed", workspaceItemId: guestTrialId,
+          titleChanged, descriptionChanged, count: sequence + 1,
+        }, null);
+      } else {
+        const changedFields = ["title", "description"].filter(f => current[f] !== baseline[f]).join(",");
+        const changedText = {};
+        // A complete undo needs only flags. Never include an unaccepted suggestion or original listing text.
+        if (changedFields) {
+          for (const field of enabled) {
+            const name = field === "title" ? "Title" : "Description";
+            changedText["generated" + name] = baseline[field];
+            changedText["final" + name] = current[field];
+          }
         }
+        trackGrowthEvent("generation_output_edited", {
+          generationAttemptId, outputTrackingId, mode, photoCount, titleLanguageCode, descriptionLanguageCode,
+          descriptionApplyChoice, editSequence: sequence + 1, editSummarySequence: sequence + 1,
+          editSnapshotReason: reason, editSummaryReason: reason, editDelayMs: now - started,
+          msSincePreviousEditSnapshot: now - lastSummary, editStartedDelayMs: firstEdit - started,
+          editDurationMs: now - firstEdit, editIdleMs: now - lastEdit,
+          titleChanged, descriptionChanged, changedFields,
+          titleChangedSincePrevious: current.title !== emitted.title,
+          descriptionChangedSincePrevious: current.description !== emitted.description,
+          titleLengthDelta: current.title.length - baseline.title.length,
+          descriptionLengthDelta: current.description.length - baseline.description.length,
+          titleEditEventCount: counts.title, descriptionEditEventCount: counts.description,
+          editEventCount: counts.title + counts.description, summaryLimit: GENERATION_OUTPUT_EDIT_MAX_SUMMARIES,
+          ...changedText,
+        }, generationOwnerId);
       }
       sequence++;
-      trackGrowthEvent("generation_output_edited", {
-        generationAttemptId, outputTrackingId, mode, photoCount, titleLanguageCode, descriptionLanguageCode,
-        descriptionApplyChoice, editSequence: sequence, editSummarySequence: sequence,
-        editSnapshotReason: reason, editSummaryReason: reason, editDelayMs: now - started,
-        msSincePreviousEditSnapshot: now - lastSummary, editStartedDelayMs: firstEdit - started,
-        editDurationMs: now - firstEdit, editIdleMs: now - lastEdit,
-        titleChanged, descriptionChanged, changedFields,
-        titleChangedSincePrevious: current.title !== emitted.title,
-        descriptionChangedSincePrevious: current.description !== emitted.description,
-        titleLengthDelta: current.title.length - baseline.title.length,
-        descriptionLengthDelta: current.description.length - baseline.description.length,
-        titleEditEventCount: counts.title, descriptionEditEventCount: counts.description,
-        editEventCount: counts.title + counts.description, summaryLimit: GENERATION_OUTPUT_EDIT_MAX_SUMMARIES,
-        ...changedText,
-      }, generationOwnerId);
       Object.assign(emitted, current);
       counts.title = counts.description = 0;
       firstEdit = null;
@@ -21389,10 +21402,18 @@
     const body = note && validateDescriptionFooterText(note).ok
       ? result.description + "\n\n" + note : result.description;
     if (!unchanged() || title.value.trim() || description.value.trim()) {
-      return {used:true, review:result.title + "\n\n" + body, front:result.front};
+      return {used:true, review:result.title + "\n\n" + body, front:result.front, trackingId:result.trackingId};
     }
     setListingFieldValue(title, result.title);
     setListingFieldValue(description, body);
+    if (result.trackingId) {
+      startGenerationOutputEditTracking({
+        guestTrialId: result.trackingId,
+        generatedTitle: result.title,
+        generatedDescription: body,
+        initiallyApplied: ["title", "description"],
+      });
+    }
     // Attach only on the unchanged listing where the seller opted in.
     // Keep a downloadable copy if Vinted rejects the file.
     if (result.front && listingModelEnabled && unchanged() && getVisibleUploadedPhotoCount() < 20) {
@@ -21443,6 +21464,9 @@
         const text = document.createElement("p");
         text.textContent = result.review;
         status.append(text);
+        if (result.trackingId) trackGrowthEvent("first_draft_step", {
+          entryPoint: "review", workspaceItemId: result.trackingId,
+        }, null);
       }
       if (result.front) {
         const download = document.createElement("a");

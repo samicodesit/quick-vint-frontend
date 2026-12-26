@@ -913,11 +913,12 @@ test("native guest creates one free draft in the same Vinted tab and keeps it th
     const p=f.controller;
     const calls=[];
     const receipt="123e4567-e89b-42d3-a456-426614174001";
+    const trackingId="123e4567-e89b-42d3-a456-426614174002";
     await f.context.route("https://autolister.app/api/first-draft",async route=>{
       const data=route.request().postDataJSON();
       calls.push(data);
       if(data.receipt) return route.fulfill({json:{claimed:true}});
-      await route.fulfill({json:{title:"Olive green field jacket",description:"Olive green jacket with four front pockets and a contrast collar.",receipt}});
+      await route.fulfill({json:{title:"Olive green field jacket",description:"Olive green jacket with four front pockets and a contrast collar.",receipt,trackingId}});
     });
     await p.setViewportSize({width:1024,height:900});
     await realisticFixture(p);
@@ -978,6 +979,24 @@ test("native guest creates one free draft in the same Vinted tab and keeps it th
     expect(new URL(p.url()).pathname).toBe("/items/new");
     expect(calls).toHaveLength(1);
     expect(calls[0].photos[0]).toMatch(/^\/9j\//);
+    const guestSteps = () => f.events.filter(e => e.event === "first_draft_step");
+    await expect.poll(guestSteps).toEqual([
+      expect.objectContaining({context:expect.objectContaining({entryPoint:"filled",workspaceItemId:trackingId})}),
+    ]);
+    const title=p.locator('[data-testid="title--input"]');
+    await title.fill("Olive hunting jacket");
+    await title.press("Tab");
+    await expect.poll(() => guestSteps().at(-1)?.context).toMatchObject({
+      entryPoint:"changed", workspaceItemId:trackingId,
+      titleChanged:true, descriptionChanged:false, count:1,
+    });
+    await title.fill("Olive green field jacket");
+    await title.press("Tab");
+    await expect.poll(() => guestSteps().at(-1)?.context).toMatchObject({
+      entryPoint:"changed", workspaceItemId:trackingId,
+      titleChanged:false, descriptionChanged:false, count:2,
+    });
+    expect(JSON.stringify(guestSteps())).not.toMatch(/Olive|contrast collar|426614174001/);
     await f.worker.evaluate(()=>chrome.storage.local.set({supabaseSession:{user:{id:"test-user"},access_token:"fixture",expires_at:Math.floor(Date.now()/1000)+3600}}));
     await expect.poll(()=>calls.at(-1)).toEqual({receipt});
     await expect(p.locator('[data-testid="title--input"]')).toHaveValue("Olive green field jacket");

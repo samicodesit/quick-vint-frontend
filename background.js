@@ -371,14 +371,18 @@ async function createFirstDraft({ photos, language, preferences }, sender) {
       return reason?.used === true ? used : limited;
     }
     if (!response.ok) return failed;
-    const { title, description, receipt, front } = await response.json();
+    const { title, description, receipt, front, trackingId } = await response.json();
     if (!validReceipt(receipt) || typeof title !== "string" || !title.trim() || title.length > 200 ||
         typeof description !== "string" || !description.trim() || description.length > 2400) return failed;
     // Do not hand a late guest result to an account selected in another tab.
     const changed = (await getStoredSession())?.access_token || request.interrupted;
     await chrome.storage.local.set({ firstDraftReceipt: changed ? { settled: true } : { receipt } });
     if (changed) return signedIn;
-    return { ok: true, title, description, ...(firstDraftPhoto(front) && front.length <= 2700000 ? { front } : {}) };
+    return {
+      ok: true, title, description,
+      ...(validReceipt(trackingId) && trackingId !== receipt ? { trackingId } : {}),
+      ...(firstDraftPhoto(front) && front.length <= 2700000 ? { front } : {}),
+    };
   } finally {
     clearInterval(checkSession);
     firstDraftRequest = null;
