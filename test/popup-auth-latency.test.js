@@ -36,6 +36,7 @@ test("verified sign-in becomes usable while success telemetry never responds", a
   let refreshed = false, signedIn = false;
   const context = {
     MAGIC_LINK_PENDING_KEY: "pending", getLocalStorage: async () => ({ pending: { email: "fixture@example.com" } }),
+    verifyingGuest: null,
     magicLinkOtpInput: { value: "123456" }, verifyMagicLinkCodeBtn: {},
     setLoading() {}, showMagicLinkForm() {},
     showMessage: value => { if (value === "Signed in.") signedIn = true; },
@@ -44,6 +45,7 @@ test("verified sign-in becomes usable while success telemetry never responds", a
     trackGrowthEvent: () => new Promise(() => {}),
     updateFromStorage: async () => { refreshed = true; }, refreshSettingsAccess() {},
   };
+  context.pendingSignIn = handler("pendingSignIn", "async function restorePendingMagicLinkState(", context);
   await withoutTelemetryWaiting(handler("handleVerifyMagicLinkCode", "function handleSignOut(", context)());
   assert.ok(signedIn && refreshed);
 });

@@ -232,6 +232,10 @@ document.addEventListener("DOMContentLoaded", () => {
   // --- DOM ELEMENT REFERENCES ---
   const messagesDiv = document.getElementById("messages");
   const signedOutView = document.getElementById("signedOutView");
+  const authHeading = signedOutView.querySelector(".auth-title");
+  const authSubtitle = signedOutView.querySelector(".auth-subtitle");
+  const defaultHeading = authHeading.textContent;
+  const defaultSubtitle = authSubtitle.textContent;
   const authEntryState = document.getElementById("authEntryState");
   const magicLinkSentState = document.getElementById("magicLinkSentState");
   const magicLinkSentEmail = document.getElementById("magicLinkSentEmail");
@@ -564,6 +568,7 @@ document.addEventListener("DOMContentLoaded", () => {
       [MAGIC_LINK_PENDING_KEY]: {
         email,
         sentAt,
+        ...(verifyingGuest ? { guestOwner: verifyingGuest } : {}),
       },
     });
     showMagicLinkSent(email, sentAt);
@@ -574,9 +579,14 @@ document.addEventListener("DOMContentLoaded", () => {
     showMagicLinkForm();
   }
 
-  async function restorePendingMagicLinkState() {
+  async function pendingSignIn() {
     const data = await getLocalStorage(MAGIC_LINK_PENDING_KEY);
     const pending = data[MAGIC_LINK_PENDING_KEY];
+    return (pending?.guestOwner ?? null) === (verifyingGuest ?? null) ? pending : null;
+  }
+
+  async function restorePendingMagicLinkState() {
+    const pending = await pendingSignIn();
     const sentAt = Number(pending?.sentAt || 0);
     const email = typeof pending?.email === "string" ? pending.email : "";
 
@@ -684,7 +694,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // --- UI RENDERING ---
 
-  async function render(user, profile) {
+  async function render(user, profile, checkoutEmail) {
     const requestId = ++renderRequestId;
 
     if (user && profile) {
@@ -695,19 +705,25 @@ document.addEventListener("DOMContentLoaded", () => {
         setView("loading");
       }
 
-      if (userEmailSpan) userEmailSpan.textContent = user.email;
+      if (userEmailSpan) userEmailSpan.textContent = user.is_anonymous
+        ? checkoutEmail || "On this device"
+        : user.email;
       const rawTier = profile.subscription_tier || "free";
       const normalizedTier = normalizeTier(rawTier);
       const billingStatus = profile.subscription_status || "free";
       const hasPaidBilling = PAID_BILLING_STATUSES.has(billingStatus);
       const tier = hasPaidBilling ? normalizedTier : "free";
+      const guestPack = user.is_anonymous && tier === "free" && profile.pack_credits > 0;
+      dailyMeterLabel.closest(".usage-meter").hidden = guestPack;
       const hasSubscriptionPlan = tier !== "free";
       const shouldResetUsage = shouldRevealAfterUsage || renderedTier !== tier;
       renderedTier = tier;
       if (planName) {
         planName.textContent = isActiveCustomPlan(profile)
           ? "Custom Plan"
-          : TIER_DISPLAY_NAMES[tier] || "Free Plan";
+          : guestPack
+            ? "Credit pack"
+            : TIER_DISPLAY_NAMES[tier] || "Free Plan";
       }
 
       if (hasSubscriptionPlan) {
@@ -735,6 +751,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (shouldResetUsage) {
         setUsageLoadingUI(tier);
       }
+      if (guestPack) monthlyMeterLabel.textContent = "Credits remaining";
       if (shouldRevealAfterUsage) {
         setView("signed-in");
       }
@@ -744,18 +761,21 @@ document.addEventListener("DOMContentLoaded", () => {
         updateUsageUI(
           { ...(usage || {}), subscriptionStatus: billingStatus },
           tier,
+          guestPack,
         );
       });
     } else {
       renderRequestId += 1;
       renderedTier = null;
+      authHeading.textContent = verifyingGuest ? "Verify your email" : defaultHeading;
+      authSubtitle.textContent = verifyingGuest ? "Use the email you paid with." : defaultSubtitle;
       document.body.classList.remove("settings-active");
       await restorePendingMagicLinkState();
       setView("signed-out");
     }
   }
 
-  function updateUsageUI(usage, fallbackTier) {
+  function updateUsageUI(usage, fallbackTier, guestPack) {
     const tier = normalizeTier(usage.tier || fallbackTier);
     const limits = usage.limits || TIER_LIMITS[tier] || TIER_LIMITS.free;
     const packCredits = Math.max(0, Number(usage.packCredits || 0));
@@ -771,11 +791,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const freeRemaining = Math.max(0, freeLimit - freeUsed);
 
       if (dailyMeterLabel) dailyMeterLabel.textContent = "Free listings";
-      if (monthlyMeterLabel) monthlyMeterLabel.textContent = "Extra credits";
+      if (monthlyMeterLabel) monthlyMeterLabel.textContent = guestPack ? "Credits remaining" : "Extra credits";
       if (dailyCallsUsed)
         dailyCallsUsed.textContent = `${freeUsed} / ${freeLimit} used`;
       if (monthlyCallsUsed)
-        monthlyCallsUsed.textContent = `${packCredits} available`;
+        monthlyCallsUsed.textContent = guestPack ? String(packCredits) : `${packCredits} available`;
       if (dailyProgressBar) dailyProgressBar.style.width = `${freePercent}%`;
       if (dailyProgressBar?.parentElement) {
         dailyProgressBar.parentElement.style.display = "";
@@ -944,22 +964,34 @@ document.addEventListener("DOMContentLoaded", () => {
    * Remote profile refreshes run separately so opening the popup does not block on
    * network or reveal stale default UI first.
    */
+  let verifyingGuest;
   async function updateFromStorage() {
-    const data = await getLocalStorage(["supabaseSession", "userProfile"]);
+    const data = await getLocalStorage(["supabaseSession", "userProfile", "guestCheckoutIdentity", MAGIC_LINK_PENDING_KEY]);
     const user = data.supabaseSession?.user || null;
     const profile = data.userProfile || null;
-
-    // A subscription purchased on this device is usable immediately.
-    // Management still requires an email-verified account.
-    if (user?.is_anonymous && profile?.subscription_tier !== "free")
+    const guest = user?.is_anonymous && user.id;
+    const identity = data.guestCheckoutIdentity;
+    const email = guest && identity?.ownerId === guest ? identity.email : "";
+    if (verifyingGuest && verifyingGuest !== guest) {
+      verifyingGuest = null;
+      if (emailInput) emailInput.value = "";
+    }
+    // Keep the paid device session while the seller explicitly verifies
+    // their billing address. An existing code can be resumed after reopening.
+    if (guest && (verifyingGuest || document.body.classList.contains("auth-tab-mode") ||
+        data[MAGIC_LINK_PENDING_KEY]?.guestOwner === guest &&
+        Date.now() - data[MAGIC_LINK_PENDING_KEY].sentAt < MAGIC_LINK_PENDING_MAX_AGE_MS)) {
+      if (!verifyingGuest && emailInput) emailInput.value = email;
+      verifyingGuest = guest;
       return render(null, null);
+    }
     if (user && !profile) {
       setView("loading");
       refreshProfileInBackground({ force: true });
       return;
     }
 
-    await render(user, profile);
+    await render(user, profile, email);
   }
 
   async function refreshProfileInBackground({ force = false } = {}) {
@@ -984,6 +1016,15 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function getVerifiedSignedInBillingState() {
+    const state = await getLocalStorage(["supabaseSession", "guestCheckoutIdentity"]);
+    const user = state.supabaseSession?.user;
+    if (user?.is_anonymous && user.id) {
+      verifyingGuest = user.id;
+      const identity = state.guestCheckoutIdentity;
+      if (emailInput) emailInput.value = identity?.ownerId === user.id ? identity.email : "";
+      await updateFromStorage();
+      return { ok:false, reason:"verifying_guest" };
+    }
     const sessionResult = await sendRuntimeMessage({ type: "GET_VALID_SESSION" });
     if (!sessionResult?.ok || !sessionResult.email) {
       return {
@@ -1092,8 +1133,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function handleResendMagicLink() {
-    const data = await getLocalStorage(MAGIC_LINK_PENDING_KEY);
-    const pending = data[MAGIC_LINK_PENDING_KEY];
+    const pending = await pendingSignIn();
     const email = pending?.email;
     if (!email) {
       showMagicLinkForm();
@@ -1114,8 +1154,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function handleVerifyMagicLinkCode() {
-    const data = await getLocalStorage(MAGIC_LINK_PENDING_KEY);
-    const pending = data[MAGIC_LINK_PENDING_KEY];
+    const pending = await pendingSignIn();
     const email = typeof pending?.email === "string" ? pending.email : "";
     const token = String(magicLinkOtpInput?.value || "").replace(/\D/g, "");
 
@@ -1173,6 +1212,7 @@ document.addEventListener("DOMContentLoaded", () => {
     showMessage(null);
     try {
       const checkoutState = await getVerifiedSignedInBillingState();
+      if (checkoutState.reason === "verifying_guest") return;
       if (!checkoutState.ok) {
         trackGrowthEvent("pricing_signin_required", {
           source: "extension_popup_upgrade",
@@ -1222,6 +1262,7 @@ document.addEventListener("DOMContentLoaded", () => {
     showMessage(null);
     try {
       const portalState = await getVerifiedBillingPortalState();
+      if (portalState.reason === "verifying_guest") return;
       if (!portalState.ok) {
         if (
           portalState.reason === "signed_out" ||
@@ -1276,6 +1317,7 @@ document.addEventListener("DOMContentLoaded", () => {
     setLoading(creditPackBtn, true, "Loading…");
     try {
       const checkoutState = await getVerifiedSignedInBillingState();
+      if (checkoutState.reason === "verifying_guest") return;
       if (!checkoutState.ok) {
         showMessage("Please sign in to buy credits.", "error");
         await updateFromStorage();
@@ -1735,8 +1777,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (editMagicLinkEmailBtn) {
       editMagicLinkEmailBtn.addEventListener("click", async () => {
-        const data = await getLocalStorage(MAGIC_LINK_PENDING_KEY);
-        const email = data[MAGIC_LINK_PENDING_KEY]?.email;
+        const email = (await pendingSignIn())?.email;
         await clearPendingMagicLinkEmail();
         if (emailInput && email) {
           emailInput.value = email;

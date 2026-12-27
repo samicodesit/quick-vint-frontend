@@ -437,16 +437,47 @@ test.describe("popup billing portal", () => {
     );
   });
 
-  test("a device-only subscription requires sign-in for billing",async ({page})=>{
+  test("the paid device shows its plan immediately and requests verification only for billing",async ({page})=>{
     await installPopupHarness(page,{
       initialStorage:{
         supabaseSession:{...createSession(),user:{id:"guest",is_anonymous:true}},
+        guestCheckoutIdentity:{ownerId:"guest",email:"seller@example.com"},
         userProfile:createPaidProfile(),
       },
     });
+    await expect(page.locator("body")).toHaveAttribute("data-view","signed-in");
+    await expect(page.locator("#userEmail")).toHaveText("seller@example.com");
+    await expect(page.locator("#planName")).toHaveText("Starter Plan");
+    await expect(page.locator("#emailInput")).toBeHidden();
+    await page.locator("#manageBtn").press("Enter");
     await expect(page.locator("body")).toHaveAttribute("data-view","signed-out");
     await expect(page.locator("#manageBtn")).not.toBeVisible();
+    await expect(page.locator("#emailInput")).toHaveValue("seller@example.com");
+    await expect(page.locator(".auth-title")).toHaveText("Verify your email");
+    await expect(page.locator(".auth-subtitle")).toHaveText("Use the email you paid with.");
+    await expect(page.locator("#emailInput")).not.toBeFocused();
+    expect(await page.evaluate(()=>__popupHarness.openedUrls)).toEqual([]);
+    expect(await page.evaluate(()=>__popupHarness.storage.supabaseSession.user.email)).toBeUndefined();
+  });
+
+  test("a replacement guest cannot see the previous device owner's checkout address",async ({page})=>{
+    await installPopupHarness(page,{initialStorage:{
+      supabaseSession:{...createSession(),user:{id:"other",is_anonymous:true}},
+      guestCheckoutIdentity:{ownerId:"guest",email:"seller@example.com"},
+      userProfile:{...createFreeProfile(),pack_credits:6},
+    }});
+    await expect(page.locator("#userEmail")).toHaveText("On this device");
+    await expect(page.locator("#planName")).toHaveText("Credit pack");
+    await expect(page.locator("#dailyMeterLabel")).toBeHidden();
+    await expect(page.locator("#monthlyMeterLabel")).toHaveText("Credits remaining");
+    await expect(page.locator("#monthlyCallsUsed")).toHaveText("6");
+    // A code requested in another sign-in tab is not this device's verification.
+    await page.evaluate(() => {
+      __popupHarness.storage.quickvintMagicLinkPending = { email:"other@example.com", sentAt:Date.now() };
+    });
+    await page.locator("#upgradeBtn").click();
     await expect(page.locator("#emailInput")).toBeVisible();
+    await expect(page.locator("#emailInput")).toHaveValue("");
   });
 
   test("opens the billing portal from the stored extension session, not popup Supabase memory", async ({

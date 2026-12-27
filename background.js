@@ -559,10 +559,13 @@ async function getStoredSession() {
  * Stores the Supabase session in local storage and schedules the next token refresh.
  * @param {object|null} session - The Supabase session object.
  */
-async function setStoredSession(session, { activateGuest = false } = {}) {
+async function setStoredSession(session, { activateGuest = false, checkoutEmail } = {}) {
   const values = { supabaseSession: session };
   if (activateGuest && session?.user?.is_anonymous) {
     values[ACCOUNT_EMAIL_STORAGE_KEY] = null;
+    // Popup display only. Never use Stripe's unverified address for auth,
+    // account recovery, a billing portal, or the user's verified profile.
+    values.guestCheckoutIdentity = checkoutEmail ? { ownerId: session.user.id, email: checkoutEmail } : null;
     values.userProfile = null;
     values[USER_USAGE_SNAPSHOT_STORAGE_KEY] = null;
   }
@@ -3229,6 +3232,7 @@ async function acceptExternalAuthHandoff(rawSession) {
   }
 
   await setStoredSession(data.session);
+  if (typeof guestCheckout !== "undefined") void guestCheckout.recover(data.session.user?.id);
   await updateAndStoreUserProfile();
   await trackAuthHandoffSuccess(data.session);
   return { ok: true };
@@ -3254,6 +3258,7 @@ async function verifyEmailOtp({ email, token }) {
   }
 
   await setStoredSession(data.session);
+  if (typeof guestCheckout !== "undefined") void guestCheckout.recover(data.session.user?.id);
   await updateAndStoreUserProfile();
   await trackAuthHandoffSuccess(data.session, "email_otp");
   return {
@@ -3690,6 +3695,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         break;
 
       case "AUTH_UPDATED":
+        let freshLoginOwner;
         // The extension callback stores its session directly, outside the
         // background OTP/HTTPS handoff paths that already record fresh sign-in.
         if (sender.id === chrome.runtime.id &&
@@ -3697,10 +3703,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           try {
             const callbackSession = await getStoredSession();
             if (callbackSession?.access_token && callbackSession.user?.id) {
+              if (callbackSession.user.id === message.loginOwner)
+                freshLoginOwner = callbackSession.user.id;
               observeAuthSession({ event: "auth_success", context: { reason: "auth_success" } }, callbackSession.user.id);
             }
           } catch { /* Observation cannot fail authentication or profile loading. */ }
         }
+        if (typeof guestCheckout !== "undefined") void guestCheckout.recover(freshLoginOwner);
         await updateAndStoreUserProfile();
         sendResponse({ ok: true });
         break;

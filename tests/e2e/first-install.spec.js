@@ -83,7 +83,7 @@ for (const {title, existing, second} of cases) test(title, async ({}, info) => {
     await expect(hint.getByRole("button",{name:"Next"})).toHaveCount(0);
     if (second) {
       await secondListing({context, landing, listingUrl, extension, id});
-      expect(visits).toEqual(["/items/new", "/items/new"]);
+      expect(visits).toEqual(["/items/new", "/items/new", "/items/new"]);
       return;
     }
     if (!draft) {
@@ -213,6 +213,7 @@ async function uploadNative(page, filename) {
 async function secondListing({context, landing, listingUrl, extension, id}) {
   expect(id).toBe("mommklhpammnlojjobejddmidmdcalcl");
   const sessionId = "cs_live_local";
+  const storedPhoto = {name:"000000-manual.jpg",path:"fixture/000000-manual.jpg",url:"https://storage.test/manual.jpg",order:0};
   const first = {title:"Olive jacket", description:"Green field jacket with four pockets."};
   const second = {title:"Cream ribbed jumper", description:"Cream ribbed jumper with a crew neck and long sleeves."};
   const receipt = "123e4567-e89b-42d3-a456-426614174051";
@@ -240,6 +241,10 @@ async function secondListing({context, landing, listingUrl, extension, id}) {
   await context.route("https://autolister.app/api/**", route => {
     const request = route.request(), pathname = new URL(request.url()).pathname;
     const auth = request.headers().authorization;
+    if (pathname === "/api/phone-upload") {
+      if (new URL(request.url()).searchParams.get("action") === "cleanup") return route.fulfill({status:204});
+      return route.fulfill({json:{success:true, count:1,expectedCount:1,complete:true,files:[storedPhoto]}});
+    }
     if (pathname === "/api/first-draft") {
       const body = request.postDataJSON();
       if (body.receipt) {
@@ -256,6 +261,7 @@ async function secondListing({context, landing, listingUrl, extension, id}) {
       if (body.action === "start") {
         expect(auth).toBeUndefined();
         expect(body).not.toHaveProperty("email");
+        expect(body.draftReceipt).toBe(receipt);
         expect(body.direct).toBe(true);
         expect(body.deviceKey).toMatch(/^[a-f0-9]{64}$/);
         expect(body).toMatchObject({checkoutType:"credit_pack",packId:"credits_10"});
@@ -271,7 +277,7 @@ async function secondListing({context, landing, listingUrl, extension, id}) {
       expect(body.deviceKey).toBe(deviceKey);
       calls.push("claim");
       claimed = true;
-      return route.fulfill({json:{claimed:true}});
+      return route.fulfill({json:{claimed:true,checkoutEmail:"seller@example.com"}});
     }
     if (pathname === "/api/generate") {
       calls.push("generate");
@@ -279,7 +285,7 @@ async function secondListing({context, landing, listingUrl, extension, id}) {
       expect(auth).toBe("Bearer "+token);
       const photos = request.postDataJSON().imageUrls;
       expect(photos.length).toBe(1);
-      expect(photos[0] === expectedPhoto, "paid request uses the second native upload").toBe(true);
+      expect(photos[0] === expectedPhoto, "paid request uses the current native upload").toBe(true);
       return route.fulfill({json:{...second,measurementAdvice:""}});
     }
     if (pathname === "/api/events/track") return route.fulfill({status:204});
@@ -366,4 +372,23 @@ async function secondListing({context, landing, listingUrl, extension, id}) {
   await expect(page.locator(".photo-box img")).toHaveAttribute("src",secondSrc);
   for (const tab of [landing,page]) expect(await tab.evaluate(() => Boolean(window.posted))).toBe(false);
   expect(calls).toEqual(["free","checkout","anonymous","claim","generate"]);
+  const account = await context.newPage();
+  await account.goto("chrome-extension://"+id+"/popup.html");
+  await expect(account.locator("#userEmail")).toHaveText("seller@example.com");
+  await expect(account.locator("#planName")).toHaveText("Credit pack");
+  await expect(account.locator("#monthlyCallsUsed")).toHaveText("10");
+  await expect(account.locator("#dailyProgressBar")).toBeHidden();
+  await expect(account.locator("#emailInput")).toBeHidden();
+  await account.close();
+
+  const fresh = await context.newPage();
+  await fresh.goto(listingUrl);
+  const action = fresh.locator("#quickvint-gen-btn");
+  await expect(action).toContainText("Generate");
+  expectedPhoto = storedPhoto.url;
+  await uploadNative(fresh, path.join(extension,"images/quickvint-upload-single.jpg"));
+  await action.click();
+  await expect(fresh.getByTestId("title--input")).toHaveValue(second.title);
+  expect(calls).toEqual(["free","checkout","anonymous","claim","generate","generate"]);
+  expect(await fresh.evaluate(() => Boolean(window.posted))).toBe(false);
 }

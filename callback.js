@@ -278,7 +278,8 @@
         auth_event: eventName,
         storage_error: chrome.runtime.lastError?.message || null,
       });
-      chrome.runtime.sendMessage({ type: "AUTH_UPDATED" }, () => {
+      const explicit = eventName === "code_exchange" || eventName === "url_hash";
+      chrome.runtime.sendMessage({ type: "AUTH_UPDATED", ...(explicit ? { loginOwner:session.user?.id } : {}) }, () => {
         if (chrome.runtime.lastError) {
           console.debug(
             "AUTH_UPDATED message was not acknowledged:",
@@ -394,7 +395,13 @@
     window.close();
   });
 
+  const callbackHash = new URLSearchParams(window.location.hash.slice(1));
+  const exchangingCredentials = new URLSearchParams(window.location.search).has("code") ||
+    (callbackHash.has("access_token") && callbackHash.has("refresh_token"));
   supabaseClient.auth.onAuthStateChange((event, session) => {
+    // Let the explicit exchange below choose its own account. The SDK may
+    // first announce an older session or echo SIGNED_IN before resolving.
+    if (exchangingCredentials) return;
     if (
       (event === "SIGNED_IN" ||
         event === "INITIAL_SESSION" ||

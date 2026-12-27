@@ -76,6 +76,7 @@ function harness(responses = []) {
     } },
     setStoredSession: async (session, options) => {
       if (session.user.is_anonymous) assert.equal(options.activateGuest, true);
+      state.displayEmail = options.checkoutEmail;
       state.auth = session;
     },
     trackAuthHandoffSuccess:async () => {},
@@ -102,10 +103,11 @@ function harness(responses = []) {
   const load = () => vm.runInNewContext(workerCode, { ...state });
   let api = load();
   return { state, requests, saved, persistent, focused, sent, recover: () => recover(), restart() { api = load(); },
-    login(session) {
+    login(session, explicit = true) {
       const oldValue = state.auth;
       state.auth = session;
       onLogin({supabaseSession:{oldValue,newValue:session}}, "local");
+      if (explicit && session?.user?.id) void api.recover(session.user.id);
     },
     navigate: (change = {status:"loading"}) => onUpdate(8, change), close: () => onRemove(8),
     focusReturn: (message, seller) => api.focusReturn(message, seller),
@@ -165,7 +167,7 @@ test("repeat checkout stays with the anonymous pack and paused controller, with 
   assert.equal(posted[0].headers.Authorization,"Bearer isolated");
   assert.equal(h.requests.at(-1).headers.Authorization,"Bearer isolated");
   assert.equal(h.state.signups,1);
-  assert.deepEqual(h.persistent,{autolisterGuestPurchaseToVerify:true});
+  assert.deepEqual(h.persistent,{});
   assert.deepEqual(h.saved.autolisterGuestPack,{ownerId:guest.user.id,deviceKey,sessionId:second.sessionId,batchId,updatedAt:123});
 });
 
@@ -409,7 +411,7 @@ test("private input accepts only its own extension frame, clears invalid values 
   assert.equal((await h.call({ ...start, email:"spoof" })).url, checkout.url);
   assert.equal(h.requests[0].body.email, email);
   assert.equal(h.saved["autolisterGuestField:8"], undefined);
-  assert.deepEqual(h.persistent, { autolisterGuestPurchaseToVerify:true });
+  assert.deepEqual(h.persistent, {});
 });
 
 test("retrying a pre-upgrade order keeps the original address and idempotency key", async () => {
@@ -448,7 +450,7 @@ test("duplicate purchase is reported without navigation or leaking a private res
 
 const confirmed = { ...signedIn, user:{...signedIn.user,email,email_confirmed_at:"2026-01-01T00:00:00.000Z"} };
 
-test("fresh install looks up verified purchases once on login, never on refresh, anonymous auth or ordinary startup", async () => {
+test("verified login checks once across refresh and worker wakes, skipping unverified sessions", async () => {
   const h = harness([{claimed:true}]);
   await h.recover();
   h.login(guest);
@@ -458,13 +460,60 @@ test("fresh install looks up verified purchases once on login, never on refresh,
   assert.equal(h.requests.length,0);
   h.login(confirmed);
   await h.call(status);
-  h.login({...confirmed,access_token:"refreshed"});
+  h.login({...confirmed,access_token:"refreshed"},false);
   await h.call(status);
   h.restart();
   await h.recover();
   assert.equal(h.requests.length,1);
   assert.deepEqual(h.requests[0].body,{action:"claim"});
   assert.equal(h.requests[0].headers.Authorization,"Bearer unit-test-only");
+});
+
+test("a restored session only retries its exact local order, once across worker wakes", async () => {
+  const h = harness([checkout,unpaid,paid,{claimed:true}]);
+  await h.call(pack);
+  h.state.getTabIfPresent = async () => null;
+  h.restart();
+  h.login(confirmed, false);
+  await Promise.all([h.recover(),h.recover()]);
+  h.restart();
+  await h.recover();
+  assert.deepEqual(h.requests.map(r=>r.body.action),["start","status"]);
+  h.saved.autolisterGuestRecoveryCheck.until = 0;
+  await h.recover();
+  assert.deepEqual(h.requests.map(r=>r.body.action),["start","status","status","claim"]);
+  assert.deepEqual(h.requests.at(-1).body,{action:"claim",sessionId:checkout.sessionId});
+  assert.equal(h.requests.at(-1).headers.Authorization,"Bearer unit-test-only");
+});
+
+test("an unrelated pending order cannot block a fresh verified sign-in from finding paid receipts",async()=>{
+  const h = harness([checkout,{claimed:true}]);
+  await h.call(pack);
+  h.login(confirmed);
+  await h.recover();
+  assert.deepEqual(h.requests.map(r=>r.body.action),["start","claim"]);
+  assert.deepEqual(h.requests.at(-1).body,{action:"claim"});
+  assert.equal(h.saved.autolisterGuestCheckout.sessionId,checkout.sessionId);
+  assert.equal(h.saved.autolisterGuestCheckout.verifiedOwner,undefined);
+});
+
+test("direct Start freezes only a valid, unbound free draft receipt across retries", async () => {
+  for (const draft of [{receipt:batchId},{receipt:"not-valid"},{receipt:batchId,owner:"other"},{settled:true}]) {
+    const h = harness([null,checkout,paid,{claimed:true,checkoutEmail:email}]);
+    h.state.receipt = draft;
+    assert.equal((await h.call({...pack,draftReceipt:"untrusted"})).error,"unavailable");
+    h.state.receipt = null;
+    const result = await h.call(pack);
+    assert.equal(result.url,checkout.url);
+    assert.deepEqual(h.requests[0].body,h.requests[1].body);
+    assert.equal(h.requests[0].body.draftReceipt,draft.receipt === batchId && !draft.owner ? batchId : undefined);
+    const reply = await h.call(status);
+    assert.equal(reply.claimed,true);
+    assert.equal(JSON.stringify(reply).includes(email),false);
+    assert.equal(h.state.auth.user.email,undefined);
+    assert.equal(h.state.displayEmail,email);
+    assert.ok(h.requests.slice(2).every(r=>!r.body.draftReceipt));
+  }
 });
 
 test("disabled recovery endpoint never interrupts login or leaves a checkout pending", async () => {
@@ -567,7 +616,8 @@ test("another listing, market, expired choice or recovered tab cannot trigger an
 
 test("a verified login, intervening account or refused claim cannot replay an earlier action", async () => {
   for (const reason of ["verified","logged_out","refused","switched_late","switched_back"]) {
-    const h = harness([checkout,paid,...(reason==="refused" ? [{status:403,code:"device_mismatch"}] : []),{claimed:true}]);
+    const h = harness([checkout,...(reason==="verified" ? [{claimed:false}] : []),
+      paid,...(reason==="refused" ? [{status:403,code:"device_mismatch"}] : []),{claimed:true}]);
     if (reason==="switched_late" || reason==="switched_back") {
       h.state.updateAndStoreUserProfile = async () => {
         h.login(confirmed);
@@ -704,20 +754,22 @@ test("closed checkout recovery requires the source to be gone, same market and v
   assert.equal(h.saved.autolisterGuestCheckout, undefined);
 });
 
-test("browser restart recovers only through verified email, without storing checkout details locally", async () => {
-  const h = harness([checkout, {claimed:false}, {claimed:true}]);
+test("an old unpaid marker after browser restart never sweeps other devices' purchases", async () => {
+  const h = harness([checkout, {claimed:true}]);
   await h.call(pack);
-  assert.deepEqual(h.persistent, { autolisterGuestPurchaseToVerify:true });
+  assert.deepEqual(h.persistent, {});
+  h.persistent.autolisterGuestPurchaseToVerify = true;
   delete h.saved.autolisterGuestCheckout;
   h.restart();
-  h.state.auth = signedIn;
+  h.login(confirmed,false);
+  await h.call({...status,ownerId:confirmed.user.id,restoreCheckout:true});
   await h.recover();
-  assert.equal(h.persistent.autolisterGuestPurchaseToVerify, true);
-  h.state.auth = {user:{id:"other"},access_token:"verified"};
+  assert.equal(h.requests.length,1);
+  h.login(confirmed);
   await h.recover();
-  assert.deepEqual(h.persistent, {});
-  assert.deepEqual(h.requests[2].body, {action:"claim"});
-  assert.equal(h.requests[2].headers.Authorization, "Bearer verified");
+  assert.equal(h.requests.length,2);
+  assert.deepEqual(h.requests[1].body, {action:"claim"});
+  assert.equal(h.requests[1].headers.Authorization, "Bearer unit-test-only");
 });
 
 test("paid checkout blocks another start and survives a mismatch until verified claim", async () => {
@@ -756,7 +808,7 @@ test("confirmed paid purchase alone starts isolated auth and activates only afte
   assert.deepEqual(claim.body, {action:"claim",sessionId:checkout.sessionId,deviceKey:h.requests[0].body.deviceKey});
   assert.equal(claim.headers.Authorization, "Bearer isolated");
   assert.equal(h.saved.autolisterGuestCheckout, undefined);
-  assert.equal(h.persistent.autolisterGuestPurchaseToVerify, true);
+  assert.deepEqual(h.persistent,{});
   await h.recover();
   assert.equal(h.requests.length, 4);
 });

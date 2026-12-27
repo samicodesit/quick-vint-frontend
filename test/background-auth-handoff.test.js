@@ -193,6 +193,7 @@ async function runBackgroundHandoff(
 
   const sandbox = {
     console,
+    guestCheckout: {recover: options.onRecovery || (() => {})},
     TextEncoder,
     atob,
     setInterval,
@@ -736,6 +737,23 @@ test("background accepts HTTPS auth handoff and stores the Supabase session", as
   assert.equal(storageData.supabaseSession.user.email, "seller@example.com");
   assert.equal(storageData.accountEmail, "seller@example.com");
   assert.deepEqual(removedTabs, [123]);
+});
+
+test("only explicit authentication for the same owner requests cross-device recovery",async()=>{
+  const owners=[];
+  const options={onRecovery:owner=>owners.push(owner)};
+  const h=await runBackgroundHandoff({
+    type:"AUTH_HANDOFF", session:{access_token:"access",refresh_token:"refresh"},
+  },undefined,options);
+  const callback={id:"test-extension-id",url:"chrome-extension://test-extension-id/callback.html"};
+  const update=(sender,loginOwner)=>new Promise(resolve=>
+    h.internalListener({type:"AUTH_UPDATED",loginOwner},sender,resolve));
+  await update({...callback,url:"chrome-extension://test-extension-id/popup.html"},"user-1");
+  await update(callback);
+  await update(callback,"previous-user");
+  await update(callback,"user-1");
+  await runBackgroundMessage({type:"VERIFY_EMAIL_OTP",email:"seller@example.com",token:"123456"},options);
+  assert.deepEqual(owners,["user-1",undefined,undefined,undefined,"user-1","user-1"]);
 });
 
 test("background delays closing the HTTPS auth callback tab when requested", async () => {

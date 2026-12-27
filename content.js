@@ -1488,7 +1488,7 @@
     if (manageSubscription) verification = {
       message: checkoutText("Use your checkout email to restore this purchase."),
       label: checkoutText("Sign in"),
-      action: () => openSignInPopup("signed_out_cta"),
+      action: () => openSignInTabFallback({ source: "signed_out_cta", path: location.pathname }),
     };
     if (limitCode === "account_paused") {
       const common = globalThis.AutoListerSharedUiCopy;
