@@ -460,8 +460,18 @@ function sanitizeFirstTouch(value) {
   const host = typeof value.referrerHost === "string" ? value.referrerHost.trim().toLowerCase().replace(/\.$/, "") : "";
   const referrerHost = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host) &&
     !/(^|\.)(autolister\.app|localhost|local|internal)$/.test(host) ? host : null;
-  return { source, medium: value.medium, campaign: slug(value.campaign), content: slug(value.content),
+  const attribution = { source, medium: value.medium, campaign: slug(value.campaign), content: slug(value.content),
     capturedAt: new Date(captured).toISOString(), referrerHost };
+  // Both the installed bridge and an already-open store return tab reach here.
+  // The website and claim API own the page catalog. Never forward a URL.
+  const { landingPageId } = value;
+  if (source === "google" && value.medium === "search" &&
+      (referrerHost === "google.com" || referrerHost === "www.google.com") &&
+      value.campaign == null && value.content == null &&
+      Number.isInteger(landingPageId) && landingPageId > 0 && landingPageId < 1000) {
+    attribution.landingPageId = landingPageId;
+  }
+  return attribution;
 }
 
 function withAttributionStorage(task) {

@@ -1219,6 +1219,45 @@ test("a pending source belongs to its first account, including failure and accou
   assert.equal(requests, 2, "an acknowledged source must not be reused for another account");
 });
 
+test("the return-from-store handoff preserves only a valid Google page ID across sign-in and retry", async () => {
+  const first = { ...acquisitionFixture(), campaign: null, content: null };
+  for (const [changes, keepId] of [
+    [{ landingPageId: 1, referrerHost: "google.com" }, true],
+    [{ landingPageId: 999 }, true],
+    ...["2", 0, -1, 1.5, 1000, "/private?email=never"].map(landingPageId => [{ landingPageId }, false]),
+    [{ source: "bing" }, false],
+    [{ medium: "referral" }, false],
+    [{ referrerHost: null }, false],
+    [{ referrerHost: "google.com.example.org" }, false],
+    [{ campaign: "seller" }, false],
+    [{ content: "paid" }, false],
+  ]) {
+    const calls = [];
+    const attribution = { ...first, landingPageId: 2, ...changes };
+    const expected = { ...attribution };
+    if (!keepId) delete expected.landingPageId;
+    const harness = await runBackgroundHandoff({
+      type: "CAPTURE_ATTRIBUTION",
+      attribution: { ...attribution, landingPath: "/private", query: "never-transfer" },
+    }, acquisitionSender, {
+      runScheduledTimers: false, reorderStorageKeys: true,
+      fetch: async (_url, options) => {
+        calls.push(JSON.parse(options.body).attribution);
+        return { ok: calls.length > 1, status: calls.length > 1 ? 200 : 503 };
+      },
+    });
+    assert.equal(harness.response.ok, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(harness.storageData[FIRST_TOUCH_KEY].attribution)), expected);
+    await captureAcquisition(harness, { ...first, landingPageId: 3 });
+    harness.emitAuthState("SIGNED_IN", signedInSession);
+    await settleAcquisition();
+    harness.emitAuthState("TOKEN_REFRESHED", signedInSession);
+    await settleAcquisition();
+    assert.deepEqual(calls, [expected, expected]);
+    assert.equal(harness.storageData[FIRST_TOUCH_KEY].claimed, true);
+  }
+});
+
 test("the real website bridge does not truncate an invalid source into a valid one", async () => {
   const harness = await runBackgroundHandoff({ type: "PING" }, undefined, { runScheduledTimers: false });
   const source = { ...acquisitionFixture(), source: "a".repeat(81) };

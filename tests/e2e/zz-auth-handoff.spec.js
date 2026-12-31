@@ -132,10 +132,12 @@ test.describe("HTTPS auth handoff", () => {
     try {
       const events = [];
       await installAuthRoutes(context, events);
-      const source = { source: "google", medium: "search", campaign: null, content: null,
+      const source = { source: "google", medium: "search", landingPageId: 2, campaign: null, content: null,
         capturedAt: new Date().toISOString(), referrerHost: "www.google.com" };
       await context.addInitScript(source => {
-        if (location.origin === "https://autolister.app") localStorage.setItem("autolister.first_touch.v1", JSON.stringify(source));
+        if (location.origin === "https://autolister.app") localStorage.setItem("autolister.first_touch.v1", JSON.stringify({
+          ...source, landingPath: "/private", query: "never-transfer",
+        }));
       }, source);
       await context.route("https://autolister.app/welcome", route => route.fulfill({
         status: 200, contentType: "text/html", body: "<!doctype html><title>Welcome</title><p>Existing welcome page</p>",
@@ -185,7 +187,7 @@ test.describe("HTTPS auth handoff", () => {
         capturedAt: new Date().toISOString(), referrerHost: "www.tiktok.com" };
       await page.evaluate(source => {
         localStorage.setItem("unrelated-auth-key", "private-session");
-        localStorage.setItem("autolister.first_touch.v1", JSON.stringify({ ...source, email: "private-email", access_token: "private-token" }));
+        localStorage.setItem("autolister.first_touch.v1", JSON.stringify({ ...source, landingPageId: 2, email: "private-email", access_token: "private-token" }));
         document.dispatchEvent(new Event("autolister:attribution-ready"));
       }, source);
       await expect.poll(async () => {
